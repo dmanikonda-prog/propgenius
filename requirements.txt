@@ -1,0 +1,34 @@
+# Web server
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+
+# Anthropic Claude
+anthropic>=0.25.0
+
+# Supabase
+supabase>=2.4.0
+
+# MLB data
+MLB-StatsAPI>=1.7.2
+pybaseball>=2.2.7
+
+# NBA data
+nba-api>=1.4.0
+
+# Data / modeling
+pandas>=2.0.0
+numpy>=1.26.0
+scikit-learn>=1.4.0
+
+# HTTP
+requests>=2.31.0
+
+# Auth
+python-jose[cryptography]>=3.3.0
+python-multipart>=0.0.9
+
+# Scheduling
+schedule>=1.2.0
+
+# Utilities
+python-dotenv>=1.0.0

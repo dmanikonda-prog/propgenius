@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PropGenius — Accuracy</title>
+<link rel="stylesheet" href="/static/shared.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script src="/static/utils.js"></script>
+<style>
+@media (max-width: 768px) { .charts-grid { grid-template-columns: 1fr !important; } }
+th.sortable { cursor:pointer; user-select:none; white-space:nowrap; }
+th.sortable:hover { color:var(--text); }
+th.sort-asc::after  { content:' ▲'; color:var(--accent); }
+th.sort-desc::after { content:' ▼'; color:var(--accent); }
+#search-box { background:var(--surface2); border:1px solid var(--border); color:var(--text);
+  border-radius:6px; padding:6px 10px; font-size:13px; width:180px; }
+#search-box::placeholder { color:var(--muted); }
+.result-summary { font-size:12px; color:var(--muted); margin-bottom:8px; }
+.pred-tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:14px; }
+.pred-tab { padding:5px 14px; border-radius:6px; font-size:12px; font-weight:600;
+  border:1.5px solid var(--border); background:var(--surface); color:var(--muted);
+  cursor:pointer; transition:all .15s; }
+.pred-tab.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+.pred-tab:hover:not(.active) { border-color:var(--accent); color:var(--text); }
+.date-range { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+.date-range label { font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+
+<div id="nav-root"></div>
+
+<div class="app-layout">
+  <div id="sidebar-root"></div>
+
+  <div class="main-content">
+    <div class="container">
+      <div class="page-header">
+        <h1 id="page-title">📊 Model Accuracy</h1>
+        <p id="page-subtitle" style="color:var(--muted);font-size:13px">Prediction performance vs actual results</p>
+      </div>
+
+      <!-- Prediction type tabs -->
+      <div class="pred-tabs" id="pred-tabs"></div>
+
+      <!-- Date range filter -->
+      <div class="card" style="padding:12px 16px;margin-bottom:16px">
+        <div class="date-range">
+          <label>From</label>
+          <input type="date" id="date-from" style="background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:5px 8px;font-size:13px">
+          <label>To</label>
+          <input type="date" id="date-to" style="background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:5px 8px;font-size:13px">
+          <button class="btn btn-primary" onclick="load()">Filter</button>
+          <button class="btn" onclick="clearDates()">All Time</button>
+          <button class="btn" onclick="setLast7()">Last 7 Days</button>
+          <button class="btn" onclick="setThisMonth()">This Month</button>
+        </div>
+      </div>
+
+      <!-- Stats row -->
+      <div id="stats-row" class="stats-row">
+        <div class="stat-box">
+          <div class="stat-value" id="stat-total">—</div>
+          <div class="stat-label">With Results</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" id="stat-mae" style="color:var(--accent)">—</div>
+          <div class="stat-label" id="lbl-mae">Mean Abs Error</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" id="stat-won" style="color:var(--green)">—</div>
+          <div class="stat-label">Won (over)</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" id="stat-lost" style="color:var(--red)">—</div>
+          <div class="stat-label">Lost (under)</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" id="stat-winpct" style="color:var(--green)">—</div>
+          <div class="stat-label">Win %</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" id="stat-edge-hits">—</div>
+          <div class="stat-label">Edge ≥0.8 Win%</div>
+        </div>
+      </div>
+
+      <!-- Charts -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px" class="charts-grid">
+        <div class="card">
+          <div class="card-title" id="chart1-title">Predicted vs Actual (last 20)</div>
+          <canvas id="chart-pred-actual" height="220"></canvas>
+        </div>
+        <div class="card">
+          <div class="card-title">Absolute Error Distribution</div>
+          <canvas id="chart-error-dist" height="220"></canvas>
+        </div>
+      </div>
+
+      <!-- Results table -->
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <div class="card-title" id="table-title" style="margin-bottom:0">Results Detail</div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <div id="result-summary" class="result-summary" style="margin:0"></div>
+            <input type="text" id="search-box" placeholder="Search player / date..." oninput="applyFilter()">
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead id="results-head">
+              <tr>
+                <th class="sortable" data-col="game_date"    data-type="str">Date</th>
+                <th class="sortable" data-col="pitcher_name" data-type="str" id="th-player">Player</th>
+                <th class="sortable" data-col="predicted_ks" data-type="num" id="th-predicted">Predicted</th>
+                <th class="sortable" data-col="actual_ks"    data-type="num" id="th-actual">Actual</th>
+                <th class="sortable" data-col="abs_error"    data-type="num">Error</th>
+                <th class="sortable" data-col="book_line"    data-type="num">Line</th>
+                <th class="sortable" data-col="edge"         data-type="num">Edge</th>
+                <th class="sortable" data-col="result"       data-type="num">Result</th>
+                <th class="sortable hide-mobile" data-col="ai_score" data-type="num">AI Score</th>
+              </tr>
+            </thead>
+            <tbody id="results-body">
+              <tr><td colspan="9"><div class="loading"><div class="spinner"></div> Loading...</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" style="font-size:12px;color:var(--muted);line-height:1.8">
+        <div class="card-title">How to Read This</div>
+        <ul style="padding-left:20px">
+          <li><strong>Won / Lost</strong>: Actual &gt; Predicted = Won (actual beat our prediction); Actual &lt; Predicted = Lost.</li>
+          <li><strong>Mean Abs Error (MAE)</strong>: Average absolute difference between predicted and actual. Lower is better. Target: &lt;1.5 for Ks, &lt;0.08 for HR, &lt;4.0 for Pts, &lt;0.8 for 3PM.</li>
+          <li><strong>Edge ≥0.8 Win%</strong>: Win rate only on predictions where we had a strong edge vs the book line. This is the number that matters for betting profitability.</li>
+          <li><strong>Error column</strong>: Green ≤1 unit, orange ≤2.5, red &gt;2.5.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+requireAuth();
+
+const email = API.getEmail();
+document.getElementById('nav-root').innerHTML = renderNav(email);
+setActiveNav('/accuracy');
+
+let sport     = getSport();
+let predType  = getPredType(sport);
+let allRecent = [];
+let predChart = null, errChart = null;
+let sortCol   = 'game_date';
+let sortDir   = 'desc';
+
+// ── Prediction type config ───────────────────────────────────────────────────
+
+const PRED_TYPES = {
+  mlb: [
+    { key: 'strikeouts', label: '⚾ Strikeouts' },
+    { key: 'home_runs',  label: '💥 Home Runs'  },
+  ],
+  nba: [
+    { key: 'points',        label: '🏀 Points'     },
+    { key: 'three_pointers',label: '🎯 3-Pointers' },
+  ],
+};
+
+const TYPE_META = {
+  strikeouts:    { player: 'Pitcher', predicted: 'Pred Ks',  actual: 'Actual Ks',  mae: 'MAE (Ks)',  chartLabel: 'Ks',    errScale: [0.5,1,1.5,2,3] },
+  home_runs:     { player: 'Batter',  predicted: 'Pred HR',  actual: 'Actual HR',  mae: 'MAE (HR)',  chartLabel: 'HR',    errScale: [0.05,0.1,0.2,0.3,0.5] },
+  points:        { player: 'Player',  predicted: 'Pred Pts', actual: 'Actual Pts', mae: 'MAE (Pts)', chartLabel: 'Pts',   errScale: [1,2,3,5,8] },
+  three_pointers:{ player: 'Player',  predicted: 'Pred 3PM', actual: 'Actual 3PM', mae: 'MAE (3PM)', chartLabel: '3PM',   errScale: [0.5,1,1.5,2,3] },
+};
+
+function getPredType(s) {
+  const stored = localStorage.getItem(`cb_predtype_${s}`);
+  return stored || (s === 'nba' ? 'points' : 'strikeouts');
+}
+
+function fmtPred(val, type) {
+  if (val == null) return '—';
+  if (type === 'home_runs') return parseFloat(val).toFixed(2);
+  return parseFloat(val).toFixed(1);
+}
+
+function renderPredTabs() {
+  const tabs = PRED_TYPES[sport] || [];
+  document.getElementById('pred-tabs').innerHTML = tabs.map(t =>
+    `<button class="pred-tab ${t.key === predType ? 'active' : ''}"
+      onclick="selectPredType('${t.key}', this)">${t.label}</button>`
+  ).join('');
+}
+
+function selectPredType(key, btn) {
+  predType = key;
+  localStorage.setItem(`cb_predtype_${sport}`, key);
+  document.querySelectorAll('.pred-tab').forEach(t => t.classList.remove('active'));
+  btn.classList.add('active');
+  updateLabels();
+  load();
+}
+
+// ── Sport switching ──────────────────────────────────────────────────────────
+
+function switchSport(s) {
+  setSport(s);
+  sport = s;
+  predType = getPredType(s);
+  document.getElementById('sidebar-root').innerHTML = renderSidebar(sport);
+  renderPredTabs();
+  updateLabels();
+  load();
+}
+
+function updateLabels() {
+  const m = TYPE_META[predType] || TYPE_META.strikeouts;
+  document.getElementById('th-player').textContent    = m.player;
+  document.getElementById('th-predicted').textContent = m.predicted;
+  document.getElementById('th-actual').textContent    = m.actual;
+  document.getElementById('lbl-mae').textContent      = m.mae;
+  const icon = sport === 'nba' ? '🏀' : '⚾';
+  const typeLabel = PRED_TYPES[sport]?.find(t => t.key === predType)?.label || predType;
+  document.getElementById('page-title').textContent    = `📊 Model Accuracy`;
+  document.getElementById('page-subtitle').textContent = `${typeLabel} — prediction performance vs actual results`;
+  document.getElementById('table-title').textContent   = `${typeLabel} Results Detail`;
+  document.getElementById('chart1-title').textContent  = `Predicted vs Actual ${m.chartLabel} (last 20)`;
+}
+
+// ── Date helpers ─────────────────────────────────────────────────────────────
+
+function localToday() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
+function clearDates() {
+  document.getElementById('date-from').value = '';
+  document.getElementById('date-to').value   = '';
+  load();
+}
+
+function setLast7() {
+  const to   = localToday();
+  const from = new Date(); from.setDate(from.getDate() - 6);
+  document.getElementById('date-from').value = from.toISOString().split('T')[0];
+  document.getElementById('date-to').value   = to;
+  load();
+}
+
+function setThisMonth() {
+  const d = new Date();
+  const from = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-01`;
+  document.getElementById('date-from').value = from;
+  document.getElementById('date-to').value   = localToday();
+  load();
+}
+
+// ── Sort ─────────────────────────────────────────────────────────────────────
+
+function getSortValue(r, col) {
+  switch(col) {
+    case 'game_date':    return r.game_date ?? '';
+    case 'pitcher_name': return r.pitcher_name ?? '';
+    case 'predicted_ks': return r.predicted_ks ?? -1;
+    case 'actual_ks':    return r.actual_ks ?? -1;
+    case 'abs_error':    return r.abs_error ?? (r.actual_ks != null && r.predicted_ks != null ? Math.abs(r.actual_ks - r.predicted_ks) : 999);
+    case 'book_line':    return r.book_line ?? -1;
+    case 'edge':         return r.edge ?? -99;
+    case 'result':       return (r.actual_ks != null && r.predicted_ks != null) ? r.actual_ks - r.predicted_ks : -999;
+    case 'ai_score':     return r.ai_score ?? -1;
+    default:             return 0;
+  }
+}
+
+function attachSortListeners() {
+  document.querySelectorAll('#results-head th.sortable').forEach(th => {
+    th.onclick = () => {
+      const col = th.dataset.col;
+      if (sortCol === col) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+      else { sortCol = col; sortDir = 'desc'; }
+      applyFilter();
+    };
+  });
+}
+
+function updateSortIndicators() {
+  document.querySelectorAll('#results-head th.sortable').forEach(th => {
+    th.classList.remove('sort-asc', 'sort-desc');
+    if (th.dataset.col === sortCol) th.classList.add(sortDir === 'asc' ? 'sort-asc' : 'sort-desc');
+  });
+}
+
+// ── Filter + render ──────────────────────────────────────────────────────────
+
+function applyFilter() {
+  const q = (document.getElementById('search-box').value || '').toLowerCase().trim();
+  let filtered = allRecent;
+  if (q) {
+    filtered = allRecent.filter(r =>
+      (r.pitcher_name || '').toLowerCase().includes(q) ||
+      (r.game_date    || '').includes(q)
+    );
+  }
+
+  const sorted = [...filtered].sort((a, b) => {
+    const va = getSortValue(a, sortCol), vb = getSortValue(b, sortCol);
+    const cmp = typeof va === 'string' ? va.localeCompare(vb) : va - vb;
+    return sortDir === 'asc' ? cmp : -cmp;
+  });
+
+  updateSortIndicators();
+
+  const won  = sorted.filter(r => r.actual_ks != null && r.predicted_ks != null && r.actual_ks > r.predicted_ks).length;
+  const lost = sorted.filter(r => r.actual_ks != null && r.predicted_ks != null && r.actual_ks < r.predicted_ks).length;
+  document.getElementById('result-summary').textContent = q
+    ? `${sorted.length} of ${allRecent.length} · ${won}W / ${lost}L`
+    : `${allRecent.length} results · ${won}W / ${lost}L`;
+
+  const icon = sport === 'nba' ? '🏀' : '⚾';
+  if (sorted.length === 0) {
+    document.getElementById('results-body').innerHTML =
+      `<tr><td colspan="9"><div class="empty-state"><div class="icon">${icon}</div><div>${q ? 'No matches.' : 'No finalized results yet for this filter.'}</div></div></td></tr>`;
+    return;
+  }
+
+  document.getElementById('results-body').innerHTML = sorted.map(r => {
+    const errVal   = r.abs_error != null ? r.abs_error : Math.abs((r.actual_ks || 0) - (r.predicted_ks || 0));
+    const errColor = errVal <= 1 ? 'var(--green)' : errVal <= 2.5 ? 'var(--orange)' : 'var(--red)';
+
+    let resultBadge;
+    if (r.actual_ks != null && r.predicted_ks != null) {
+      const diff = r.actual_ks - r.predicted_ks;
+      resultBadge = diff > 0
+        ? '<span class="badge badge-over">Won ✓</span>'
+        : diff < 0
+          ? '<span class="badge badge-under">Lost ✗</span>'
+          : '<span class="badge badge-push">Push</span>';
+    } else {
+      resultBadge = '<span class="badge badge-pending">Pending</span>';
+    }
+
+    return `<tr>
+      <td style="color:var(--muted)">${r.game_date}</td>
+      <td><strong>${r.pitcher_name}</strong></td>
+      <td>${fmtPred(r.predicted_ks, predType)}</td>
+      <td><strong>${fmtPred(r.actual_ks, predType)}</strong></td>
+      <td style="color:${errColor}">${errVal.toFixed(predType === 'home_runs' ? 3 : 1)}</td>
+      <td>${r.book_line ?? '—'}</td>
+      <td class="${edgeClass(r.edge)}">${fmtEdge(r.edge)}</td>
+      <td>${resultBadge}</td>
+      <td class="hide-mobile"><span class="ai-score ${aiScoreClass(r.ai_score)}">${r.ai_score ?? '—'}</span></td>
+    </tr>`;
+  }).join('');
+}
+
+// ── Charts ───────────────────────────────────────────────────────────────────
+
+function buildCharts(data) {
+  const m = TYPE_META[predType] || TYPE_META.strikeouts;
+  const chartData = [...data].sort((a,b) => a.game_date.localeCompare(b.game_date)).slice(-20);
+
+  if (chartData.length > 0) {
+    const labels    = chartData.map(r => (r.pitcher_name || '').split(' ').pop() + ' ' + (r.game_date || '').slice(5));
+    const predicted = chartData.map(r => r.predicted_ks);
+    const actual    = chartData.map(r => r.actual_ks);
+
+    if (predChart) predChart.destroy();
+    predChart = new Chart(document.getElementById('chart-pred-actual'), {
+      type: 'bar',
+      data: { labels, datasets: [
+        { label: `Predicted ${m.chartLabel}`, data: predicted, backgroundColor: 'rgba(47,129,247,0.6)', borderColor: '#2f81f7', borderWidth: 1 },
+        { label: `Actual ${m.chartLabel}`,    data: actual,    backgroundColor: 'rgba(63,185,80,0.6)',  borderColor: '#3fb950', borderWidth: 1 },
+      ]},
+      options: {
+        responsive: true,
+        plugins: { legend: { labels: { color: '#8b949e', font: { size: 11 } } } },
+        scales: {
+          x: { ticks: { color: '#8b949e', font: { size: 10 }, maxRotation: 45 }, grid: { color: '#21262d' } },
+          y: { ticks: { color: '#8b949e' }, grid: { color: '#21262d' }, beginAtZero: true },
+        },
+      },
+    });
+
+    // Error distribution — dynamic buckets per type
+    const scale  = m.errScale; // [b0, b1, b2, b3, b4] → 5 boundaries → 6 buckets
+    const labels2 = [`0–${scale[0]}`, `${scale[0]}–${scale[1]}`, `${scale[1]}–${scale[2]}`,
+                     `${scale[2]}–${scale[3]}`, `${scale[3]}–${scale[4]}`, `${scale[4]}+`];
+    const counts = [0,0,0,0,0,0];
+    data.forEach(r => {
+      const e = r.abs_error != null ? r.abs_error : Math.abs((r.actual_ks||0)-(r.predicted_ks||0));
+      if      (e < scale[0]) counts[0]++;
+      else if (e < scale[1]) counts[1]++;
+      else if (e < scale[2]) counts[2]++;
+      else if (e < scale[3]) counts[3]++;
+      else if (e < scale[4]) counts[4]++;
+      else                   counts[5]++;
+    });
+
+    if (errChart) errChart.destroy();
+    errChart = new Chart(document.getElementById('chart-error-dist'), {
+      type: 'bar',
+      data: { labels: labels2, datasets: [{
+        label: 'Predictions', data: counts,
+        backgroundColor: ['#3fb950','#3fb950','#d29922','#d29922','#f85149','#f85149'],
+      }]},
+      options: {
+        responsive: true,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { color: '#8b949e' }, grid: { color: '#21262d' } },
+          y: { ticks: { color: '#8b949e', stepSize: 1 }, grid: { color: '#21262d' }, beginAtZero: true },
+        },
+      },
+    });
+  }
+}
+
+// ── Load ─────────────────────────────────────────────────────────────────────
+
+async function load() {
+  document.getElementById('search-box').value = '';
+  document.getElementById('results-body').innerHTML =
+    '<tr><td colspan="9"><div class="loading"><div class="spinner"></div> Loading...</div></td></tr>';
+
+  const dateFrom = document.getElementById('date-from').value;
+  const dateTo   = document.getElementById('date-to').value;
+
+  let url = `/api/accuracy?sport=${sport}&prediction_type=${predType}`;
+  if (dateFrom) url += `&date_from=${dateFrom}`;
+  if (dateTo)   url += `&date_to=${dateTo}`;
+
+  const data = await API.get(url);
+  if (!data) return;
+
+  const withResults = data.with_results ?? 0;
+  document.getElementById('stat-total').textContent   = withResults;
+  document.getElementById('stat-mae').textContent     = data.mae != null ? data.mae.toFixed(predType === 'home_runs' ? 3 : 2) : '—';
+  document.getElementById('stat-won').textContent     = data.won ?? '—';
+  document.getElementById('stat-lost').textContent    = data.lost ?? '—';
+  document.getElementById('stat-winpct').textContent  = data.win_pct != null ? data.win_pct + '%' : '—';
+
+  // Edge ≥0.8 win rate
+  const recent = data.recent || [];
+  const edgePreds = recent.filter(r => r.actual_ks != null && r.predicted_ks != null && (r.edge || 0) >= 0.8);
+  const edgeWon   = edgePreds.filter(r => r.actual_ks > r.predicted_ks).length;
+  document.getElementById('stat-edge-hits').textContent = edgePreds.length > 0
+    ? `${Math.round(edgeWon / edgePreds.length * 100)}% (${edgePreds.length})`
+    : '—';
+
+  allRecent = recent.filter(r => r.actual_ks != null);
+  buildCharts(allRecent);
+  applyFilter();
+}
+
+// ── Init ─────────────────────────────────────────────────────────────────────
+
+document.getElementById('sidebar-root').innerHTML = renderSidebar(sport);
+renderPredTabs();
+updateLabels();
+attachSortListeners();
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+# Secrets
+.env
+
+# Python
+*.pyc
+__pycache__/
+*.egg-info/
+.venv/
+venv/
+
+# Local data files (not for repo)
+*.log
+uvicorn.log
+sync_queue.jsonl
+local_predictions.json
+predictions_cache.json
+app_settings.json
+feature_cache/
+*.pkl
+*.joblib
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings
+.claude/
+
+# Test/scratch files
+may10_test.txt

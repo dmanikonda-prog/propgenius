@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PropGenius — History</title>
+<link rel="stylesheet" href="/static/shared.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="/static/utils.js"></script>
+<style>
+  th.sortable { cursor:pointer; user-select:none; white-space:nowrap; }
+  th.sortable:hover { color:var(--text); }
+  th.sort-asc::after  { content:' ▲'; color:var(--accent); }
+  th.sort-desc::after { content:' ▼'; color:var(--accent); }
+  #search-box { background:var(--surface2); border:1px solid var(--border); color:var(--text);
+    border-radius:6px; padding:6px 10px; font-size:13px; width:180px; }
+  #search-box::placeholder { color:var(--muted); }
+  .result-summary { font-size:12px; color:var(--muted); margin-bottom:8px; }
+  .pred-tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:14px; }
+  .pred-tab { padding:5px 14px; border-radius:6px; font-size:12px; font-weight:600;
+    border:1.5px solid var(--border); background:var(--surface); color:var(--muted);
+    cursor:pointer; transition:all .15s; }
+  .pred-tab.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .pred-tab:hover:not(.active) { border-color:var(--accent); color:var(--text); }
+  .date-range { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  .date-range label { font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+
+<div id="nav-root"></div>
+
+<div class="app-layout">
+  <div id="sidebar-root"></div>
+
+  <div class="main-content">
+    <div class="container">
+      <div class="page-header" style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px">
+        <div>
+          <h1 id="page-title">📋 Prediction History</h1>
+          <p style="color:var(--muted);font-size:13px">All predictions vs actual results</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button id="btn-results" class="btn btn-primary" onclick="triggerResults()" style="display:none">▶ Fetch Results</button>
+        </div>
+      </div>
+
+      <!-- Prediction type tabs -->
+      <div class="pred-tabs" id="pred-tabs"></div>
+
+      <!-- Date range filter -->
+      <div class="card" style="padding:12px 16px;margin-bottom:12px">
+        <div class="date-range">
+          <label>From</label>
+          <input type="date" id="date-from" style="background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:5px 8px;font-size:13px">
+          <label>To</label>
+          <input type="date" id="date-to" style="background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:5px 8px;font-size:13px">
+          <button class="btn btn-primary" onclick="applyDateFilter()">Filter</button>
+          <button class="btn" onclick="clearDateFilter()">All Time</button>
+          <button class="btn" onclick="setToday()">Today</button>
+          <button class="btn" onclick="setLast7()">Last 7 Days</button>
+          <input type="text" id="search-box" placeholder="Search player / matchup..." oninput="applyFilter()" style="margin-left:auto">
+        </div>
+      </div>
+
+      <div id="alert-area"></div>
+
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <div class="card-title" id="table-title" style="margin-bottom:0">All Predictions</div>
+          <div id="result-summary" class="result-summary" style="margin:0"></div>
+        </div>
+        <div class="table-wrap">
+          <table id="hist-table">
+            <thead id="hist-head">
+              <tr>
+                <th class="sortable" data-col="game_date"    data-type="str">Date</th>
+                <th class="sortable" data-col="rank"         data-type="num">#</th>
+                <th class="sortable" data-col="pitcher_name" data-type="str" id="th-player">Player</th>
+                <th class="sortable" data-col="matchup"      data-type="str">Matchup</th>
+                <th class="sortable" data-col="predicted_ks" data-type="num" id="th-predicted">Predicted</th>
+                <th class="sortable" data-col="book_line"    data-type="num">Line</th>
+                <th class="sortable" data-col="edge"         data-type="num">Edge</th>
+                <th class="sortable" data-col="actual_ks"    data-type="num" id="th-actual">Actual</th>
+                <th class="sortable" data-col="error"        data-type="num">Error</th>
+                <th class="sortable" data-col="result"       data-type="str">Result</th>
+                <th class="sortable hide-mobile" data-col="ai_score" data-type="num">AI</th>
+              </tr>
+            </thead>
+            <tbody id="hist-body">
+              <tr><td colspan="11"><div class="loading"><div class="spinner"></div> Loading...</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+requireAuth();
+
+const email = API.getEmail();
+document.getElementById('nav-root').innerHTML = renderNav(email);
+setActiveNav('/history');
+
+let sport    = getSport();
+let predType = getPredType(sport);
+let allPreds = [];
+let sortCol  = 'game_date';
+let sortDir  = 'desc';
+
+// ── Prediction type config ───────────────────────────────────────────────────
+
+const PRED_TYPES = {
+  mlb: [
+    { key: 'strikeouts', label: '⚾ Strikeouts' },
+    { key: 'home_runs',  label: '💥 Home Runs'  },
+  ],
+  nba: [
+    { key: 'points',        label: '🏀 Points'     },
+    { key: 'three_pointers',label: '🎯 3-Pointers' },
+  ],
+};
+
+const TYPE_LABELS = {
+  strikeouts:    { player: 'Pitcher', predicted: 'Pred Ks',  actual: 'Actual Ks'  },
+  home_runs:     { player: 'Batter',  predicted: 'Pred HR',  actual: 'Actual HR'  },
+  points:        { player: 'Player',  predicted: 'Pred Pts', actual: 'Actual Pts' },
+  three_pointers:{ player: 'Player',  predicted: 'Pred 3PM', actual: 'Actual 3PM' },
+};
+
+function getPredType(s) {
+  const stored = localStorage.getItem(`cb_predtype_${s}`);
+  return stored || (s === 'nba' ? 'points' : 'strikeouts');
+}
+
+function fmtPred(val, type) {
+  if (val == null) return '—';
+  if (type === 'home_runs') return parseFloat(val).toFixed(2);
+  return parseFloat(val).toFixed(1);
+}
+
+function renderPredTabs() {
+  const tabs = PRED_TYPES[sport] || [];
+  document.getElementById('pred-tabs').innerHTML = tabs.map(t =>
+    `<button class="pred-tab ${t.key === predType ? 'active' : ''}"
+      onclick="selectPredType('${t.key}', this)">${t.label}</button>`
+  ).join('');
+}
+
+function selectPredType(key, btn) {
+  predType = key;
+  localStorage.setItem(`cb_predtype_${sport}`, key);
+  document.querySelectorAll('.pred-tab').forEach(t => t.classList.remove('active'));
+  btn.classList.add('active');
+  updateLabels();
+  fetchAndRender();
+}
+
+// ── Sport switching ──────────────────────────────────────────────────────────
+
+function switchSport(s) {
+  setSport(s);
+  sport = s;
+  predType = getPredType(s);
+  document.getElementById('sidebar-root').innerHTML = renderSidebar(sport);
+  renderPredTabs();
+  updateLabels();
+  fetchAndRender();
+}
+
+function updateLabels() {
+  const lbl = TYPE_LABELS[predType] || TYPE_LABELS.strikeouts;
+  document.getElementById('th-player').textContent    = lbl.player;
+  document.getElementById('th-predicted').textContent = lbl.predicted;
+  document.getElementById('th-actual').textContent    = lbl.actual;
+  const icon = sport === 'nba' ? '🏀' : '⚾';
+  const typeLabel = PRED_TYPES[sport]?.find(t => t.key === predType)?.label || predType;
+  document.getElementById('page-title').textContent = `${icon} Prediction History`;
+  document.getElementById('table-title').textContent = `${typeLabel} — All Predictions`;
+}
+
+if (email === 'dmanikonda@gmail.com') {
+  document.getElementById('btn-results').style.display = '';
+}
+
+// ── Date shortcuts ───────────────────────────────────────────────────────────
+
+function setToday() {
+  const today = localToday();
+  document.getElementById('date-from').value = today;
+  document.getElementById('date-to').value   = today;
+  fetchAndRender();
+}
+
+function setLast7() {
+  const to   = localToday();
+  const from = new Date(); from.setDate(from.getDate() - 6);
+  document.getElementById('date-from').value = from.toISOString().split('T')[0];
+  document.getElementById('date-to').value   = to;
+  fetchAndRender();
+}
+
+function applyDateFilter() { fetchAndRender(); }
+
+function clearDateFilter() {
+  document.getElementById('date-from').value = '';
+  document.getElementById('date-to').value   = '';
+  fetchAndRender();
+}
+
+function localToday() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
+// ── Sort ─────────────────────────────────────────────────────────────────────
+
+function getSortValue(p, col) {
+  switch(col) {
+    case 'game_date':    return p.game_date ?? '';
+    case 'rank':         return p.rank ?? 999;
+    case 'pitcher_name': return p.pitcher_name ?? '';
+    case 'matchup':      return p.is_home ? `${p.opponent}@${p.team}` : `${p.team}@${p.opponent}`;
+    case 'predicted_ks': return p.predicted_ks ?? -1;
+    case 'book_line':    return p.book_line ?? -1;
+    case 'edge':         return p.edge ?? -99;
+    case 'actual_ks':    return p.actual_ks ?? -1;
+    case 'error':        return (p.actual_ks != null && p.predicted_ks != null) ? Math.abs(p.actual_ks - p.predicted_ks) : 999;
+    case 'result':       return (p.actual_ks != null && p.predicted_ks != null) ? p.actual_ks - p.predicted_ks : -999;
+    case 'ai_score':     return p.ai_score ?? -1;
+    default:             return 0;
+  }
+}
+
+function attachSortListeners() {
+  document.querySelectorAll('#hist-head th.sortable').forEach(th => {
+    th.onclick = () => {
+      const col = th.dataset.col;
+      if (sortCol === col) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+      else { sortCol = col; sortDir = col === 'rank' ? 'asc' : 'desc'; }
+      applyFilter();
+    };
+  });
+}
+
+function updateSortIndicators() {
+  document.querySelectorAll('#hist-head th.sortable').forEach(th => {
+    th.classList.remove('sort-asc', 'sort-desc');
+    if (th.dataset.col === sortCol) th.classList.add(sortDir === 'asc' ? 'sort-asc' : 'sort-desc');
+  });
+}
+
+// ── Filter + render ──────────────────────────────────────────────────────────
+
+function applyFilter() {
+  const q = (document.getElementById('search-box').value || '').toLowerCase().trim();
+  let filtered = allPreds;
+  if (q) {
+    filtered = allPreds.filter(p => {
+      const matchup = p.is_home ? `${p.opponent} @ ${p.team}` : `${p.team} @ ${p.opponent}`;
+      return (p.pitcher_name || '').toLowerCase().includes(q) ||
+             matchup.toLowerCase().includes(q) ||
+             (p.game_date || '').includes(q);
+    });
+  }
+
+  const sorted = [...filtered].sort((a, b) => {
+    const va = getSortValue(a, sortCol), vb = getSortValue(b, sortCol);
+    const cmp = typeof va === 'string' ? va.localeCompare(vb) : va - vb;
+    return sortDir === 'asc' ? cmp : -cmp;
+  });
+
+  updateSortIndicators();
+
+  const withResults = sorted.filter(p => p.actual_ks != null && p.predicted_ks != null);
+  const won     = withResults.filter(p => p.actual_ks > p.predicted_ks).length;
+  const lost    = withResults.filter(p => p.actual_ks < p.predicted_ks).length;
+  const pending = sorted.length - withResults.length;
+  const summary = [`${sorted.length} predictions`];
+  if (withResults.length > 0) summary.push(`${won}W / ${lost}L`);
+  if (pending > 0) summary.push(`${pending} pending`);
+  if (q) summary.unshift(`${sorted.length} of ${allPreds.length} shown`);
+  document.getElementById('result-summary').textContent = summary.join(' · ');
+
+  document.getElementById('hist-body').innerHTML = renderRows(sorted);
+}
+
+function renderRows(preds) {
+  if (!preds || preds.length === 0) {
+    return '<tr><td colspan="11"><div class="empty-state"><div class="icon">📭</div><div>No predictions found.</div></div></td></tr>';
+  }
+  return preds.map(p => {
+    const edge    = p.edge;
+    const edgeCls = edgeClass(edge);
+    const aiCls   = aiScoreClass(p.ai_score);
+    const matchup = p.is_home ? `${p.opponent} @ ${p.team}` : `${p.team} @ ${p.opponent}`;
+
+    let errorCell = '—';
+    if (p.actual_ks != null && p.predicted_ks != null) {
+      const diff  = p.actual_ks - p.predicted_ks;
+      const sign  = diff >= 0 ? '+' : '';
+      const color = Math.abs(diff) <= 1 ? 'var(--green)' : Math.abs(diff) <= 2.5 ? 'var(--orange)' : 'var(--red)';
+      const arrow = diff >= 0 ? '↑' : '↓';
+      errorCell = `<span style="color:${color};font-weight:600">${sign}${diff.toFixed(predType === 'home_runs' ? 2 : 1)} ${arrow}</span>`;
+    }
+
+    let resultBadge;
+    if (p.actual_ks != null && p.predicted_ks != null) {
+      const diff = p.actual_ks - p.predicted_ks;
+      resultBadge = diff > 0
+        ? '<span class="badge badge-over">Won ✓</span>'
+        : diff < 0
+          ? '<span class="badge badge-under">Lost ✗</span>'
+          : '<span class="badge badge-push">Push</span>';
+    } else {
+      resultBadge = '<span class="badge badge-pending">Pending</span>';
+    }
+
+    return `<tr>
+      <td style="color:var(--muted);white-space:nowrap">${p.game_date}</td>
+      <td><span class="${rankClass(p.rank)}">${p.rank ?? '—'}</span></td>
+      <td><strong>${p.pitcher_name}</strong></td>
+      <td style="color:var(--muted);font-size:12px">${matchup}</td>
+      <td><strong>${fmtPred(p.predicted_ks, predType)}</strong></td>
+      <td>${p.book_line ?? '—'}</td>
+      <td class="${edgeCls}">${fmtEdge(edge)}</td>
+      <td><strong>${fmtPred(p.actual_ks, predType)}</strong></td>
+      <td>${errorCell}</td>
+      <td>${resultBadge}</td>
+      <td class="hide-mobile"><span class="ai-score ${aiCls}">${p.ai_score ?? '—'}</span></td>
+    </tr>`;
+  }).join('');
+}
+
+// ── Fetch ────────────────────────────────────────────────────────────────────
+
+async function fetchAndRender() {
+  document.getElementById('hist-body').innerHTML =
+    '<tr><td colspan="11"><div class="loading"><div class="spinner"></div> Loading...</div></td></tr>';
+
+  const dateFrom = document.getElementById('date-from').value;
+  const dateTo   = document.getElementById('date-to').value;
+
+  let url = `/api/predictions/history?limit=500&sport=${sport}&prediction_type=${predType}`;
+  if (dateFrom) url += `&date_from=${dateFrom}`;
+  if (dateTo)   url += `&date_to=${dateTo}`;
+
+  const data = await API.get(url);
+  if (!data) return;
+  allPreds = data.predictions || [];
+
+  // Build subtitle
+  const parts = [];
+  if (dateFrom && dateTo && dateFrom === dateTo) parts.push(dateFrom);
+  else if (dateFrom || dateTo) parts.push(`${dateFrom || '…'} → ${dateTo || '…'}`);
+  else parts.push('All Time');
+
+  const typeLabel = PRED_TYPES[sport]?.find(t => t.key === predType)?.label || predType;
+  document.getElementById('table-title').textContent = `${typeLabel} — ${parts[0]}`;
+
+  applyFilter();
+}
+
+async function triggerResults() {
+  const btn = document.getElementById('btn-results');
+  btn.disabled = true;
+  btn.textContent = '⏳ Fetching...';
+  const dateVal = document.getElementById('date-to').value || localToday();
+  const result = await API.post(`/api/run/results?sport=${sport}&date=${dateVal}`);
+  btn.disabled = false;
+  btn.textContent = '▶ Fetch Results';
+  if (result?.status === 'started') {
+    document.getElementById('alert-area').innerHTML =
+      '<div class="alert alert-info">Results fetch started — refreshing in 15 seconds...</div>';
+    setTimeout(fetchAndRender, 15000);
+  } else if (result?.status === 'already_running') {
+    document.getElementById('alert-area').innerHTML =
+      '<div class="alert alert-warn">Already running.</div>';
+  }
+}
+
+// ── Init ─────────────────────────────────────────────────────────────────────
+
+document.getElementById('sidebar-root').innerHTML = renderSidebar(sport);
+renderPredTabs();
+updateLabels();
+attachSortListeners();
+
+// Default to today
+const _today = localToday();
+document.getElementById('date-from').value = _today;
+document.getElementById('date-to').value   = _today;
+fetchAndRender();
+</script>
+</body>
+</html>

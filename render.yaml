@@ -1,0 +1,38 @@
+# ============================================================
+# Render.com deployment config — PropGenius
+# Connect your GitHub repo in Render UI, or run:
+#   render blueprint apply
+# ============================================================
+
+services:
+
+  # ── Dashboard Web Service ───────────────────────────────────
+  - type: web
+    name: propgenius-dashboard
+    runtime: python
+    rootDir: .
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn dashboard.server:app --host 0.0.0.0 --port $PORT
+    plan: free
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: SUPABASE_URL_PUBLIC
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: ODDS_API_KEY
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+
+# NOTE: The free Render plan spins down after 15 min of inactivity.
+# Trigger daily prediction runs via an external cron service (e.g. cron-job.org):
+#   Morning (~10 AM ET): POST /api/run/predict  with header X-Cron-Secret: <CRON_SECRET>
+#   Evening (~11 PM ET): POST /api/run/results  with header X-Cron-Secret: <CRON_SECRET>

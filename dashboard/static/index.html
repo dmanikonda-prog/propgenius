@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PropGenius — Today's Picks</title>
+<link rel="stylesheet" href="/static/shared.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="/static/utils.js"></script>
+<style>
+  th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+  th.sortable:hover { color: var(--text); }
+  th.sort-asc::after  { content: ' ▲'; color: var(--accent); }
+  th.sort-desc::after { content: ' ▼'; color: var(--accent); }
+</style>
+</head>
+<body>
+
+<div id="nav-root"></div>
+
+<div class="app-layout">
+  <div id="sidebar-root"></div>
+
+  <div class="main-content">
+    <div class="container">
+      <div class="page-header" style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px">
+        <div>
+          <h1 id="page-title">Today's Picks</h1>
+          <p id="subtitle" style="color:var(--muted);font-size:13px">Loading...</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span id="run-status" style="font-size:12px;color:var(--muted)"></span>
+          <input type="date" id="date-picker" onchange="load()">
+          <button class="btn" onclick="load()">↻ Refresh</button>
+          <button id="btn-run" class="btn btn-primary" onclick="triggerRun()" style="display:none">▶ Run Predictions</button>
+        </div>
+      </div>
+
+      <div id="stats-row" class="stats-row" style="display:none">
+        <div class="stat-box">
+          <div class="stat-value" id="stat-games">—</div>
+          <div class="stat-label">Games Today</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" id="stat-players">—</div>
+          <div class="stat-label" id="stat-players-label">Pitchers Ranked</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" id="stat-with-odds">—</div>
+          <div class="stat-label">With Book Line</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" id="stat-over">—</div>
+          <div class="stat-label">Lean Over</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" id="stat-under">—</div>
+          <div class="stat-label">Lean Under</div>
+        </div>
+      </div>
+
+      <div id="alert-area"></div>
+
+      <!-- Prediction type tabs -->
+      <div id="pred-type-tabs" style="display:none;margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap">
+      </div>
+
+      <div class="card">
+        <div class="card-title" id="card-title">Loading...</div>
+        <div id="card-subtitle" style="font-size:12px;color:var(--muted);margin:-8px 0 12px"></div>
+        <div class="table-wrap">
+          <table id="pred-table">
+            <thead id="pred-head"></thead>
+            <tbody id="pred-body">
+              <tr><td colspan="11"><div class="loading"><div class="spinner"></div> Loading predictions...</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="tooltip-card" class="card" style="display:none">
+        <div class="card-title" id="tooltip-name"></div>
+        <div id="tooltip-body" style="font-size:13px;color:var(--muted);line-height:1.6"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+requireAuth();
+
+const email = API.getEmail();
+document.getElementById('nav-root').innerHTML = renderNav(email);
+setActiveNav('/');
+
+let sport      = getSport();
+let predType   = sport === 'nba' ? 'points' : 'strikeouts';  // active prediction type
+let allPreds   = [];
+let selectedId = null;
+let isAdmin    = false;
+let sortCol    = 'rank';
+let sortDir    = 'asc';
+
+const PRED_TYPES = {
+  mlb: [
+    { key: 'strikeouts',  label: '⚾ Strikeouts' },
+    { key: 'home_runs',   label: '💥 Home Runs'  },
+  ],
+  nba: [
+    { key: 'points',         label: '🏀 Points'       },
+    { key: 'three_pointers', label: '🎯 3-Pointers'   },
+  ],
+};
+
+function renderPredTypeTabs() {
+  const tabs = PRED_TYPES[sport] || [];
+  const tabsEl = document.getElementById('pred-type-tabs');
+  tabsEl.style.display = 'flex';
+  tabsEl.innerHTML = tabs.map(t => `
+    <button class="btn ${predType === t.key ? 'btn-primary' : ''}"
+      onclick="switchPredType('${t.key}')"
+      style="font-size:13px;padding:6px 14px">${t.label}</button>
+  `).join('');
+}
+
+function switchPredType(type) {
+  predType = type;
+  sortCol  = 'rank';
+  sortDir  = 'asc';
+  renderPredTypeTabs();
+  load();
+}
+
+function switchSport(s) {
+  setSport(s);
+  sport    = s;
+  predType = s === 'nba' ? 'points' : 'strikeouts';
+  sortCol  = 'rank';
+  sortDir  = 'asc';
+  document.getElementById('sidebar-root').innerHTML = renderSidebar(sport);
+  selectedId = null;
+  document.getElementById('tooltip-card').style.display = 'none';
+  renderPredTypeTabs();
+  load();
+}
+
+function toCST(utcIso) {
+  if (!utcIso) return '—';
+  try {
+    const d = new Date(utcIso);
+    const day  = d.toLocaleDateString('en-US', { timeZone: 'America/Chicago', weekday: 'short' });
+    const time = d.toLocaleTimeString('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit', hour12: true });
+    return `${day} ${time}`;
+  } catch(e) { return '—'; }
+}
+
+// Column definitions per prediction type
+const COLS = {
+  strikeouts: [
+    { key: 'rank',          label: '#',              type: 'num', cls: 'sortable' },
+    { key: 'pitcher_name',  label: 'Pitcher',         type: 'str', cls: 'sortable' },
+    { key: 'matchup',       label: 'Matchup',         type: 'str', cls: 'sortable' },
+    { key: 'game_time',     label: 'Game Time (CST)', type: 'str', cls: 'sortable' },
+    { key: 'predicted_ks',  label: 'Pred Ks',         type: 'num', cls: 'sortable' },
+    { key: 'book_line',     label: 'Book Line',       type: 'num', cls: 'sortable' },
+    { key: 'edge',          label: 'Edge',            type: 'num', cls: 'sortable' },
+    { key: 'rec',           label: 'Rec',             type: null,  cls: '' },
+    { key: 'ai_score',      label: 'AI Score',        type: 'num', cls: 'sortable hide-mobile' },
+    { key: 'k_per_9',       label: 'K/9',             type: 'num', cls: 'sortable hide-mobile' },
+    { key: 'recent_avg_ks', label: 'Recent Avg',      type: 'num', cls: 'sortable hide-mobile' },
+  ],
+  home_runs: [
+    { key: 'rank',           label: '#',              type: 'num', cls: 'sortable' },
+    { key: 'pitcher_name',   label: 'Batter',          type: 'str', cls: 'sortable' },
+    { key: 'matchup',        label: 'Matchup',         type: 'str', cls: 'sortable' },
+    { key: 'game_time',      label: 'Game Time (CST)', type: 'str', cls: 'sortable' },
+    { key: 'predicted_ks',   label: 'Pred HR',         type: 'num', cls: 'sortable' },
+    { key: 'book_line',      label: 'Book Line',       type: 'num', cls: 'sortable' },
+    { key: 'edge',           label: 'Edge',            type: 'num', cls: 'sortable' },
+    { key: 'rec',            label: 'Rec',             type: null,  cls: '' },
+    { key: 'ai_score',       label: 'AI Score',        type: 'num', cls: 'sortable hide-mobile' },
+    { key: 'hr_per_game',    label: 'HR/G',            type: 'num', cls: 'sortable hide-mobile' },
+    { key: 'recent_avg_hr',  label: 'Recent Avg',      type: 'num', cls: 'sortable hide-mobile' },
+  ],
+  points: [
+    { key: 'rank',            label: '#',              type: 'num', cls: 'sortable' },
+    { key: 'pitcher_name',    label: 'Player',          type: 'str', cls: 'sortable' },
+    { key: 'matchup',         label: 'Matchup',         type: 'str', cls: 'sortable' },
+    { key: 'game_time',       label: 'Game Time (CST)', type: 'str', cls: 'sortable' },
+    { key: 'predicted_ks',    label: 'Pred Pts',        type: 'num', cls: 'sortable' },
+    { key: 'book_line',       label: 'Book Line',       type: 'num', cls: 'sortable' },
+    { key: 'edge',            label: 'Edge',            type: 'num', cls: 'sortable' },
+    { key: 'rec',             label: 'Rec',             type: null,  cls: '' },
+    { key: 'ai_score',        label: 'AI Score',        type: 'num', cls: 'sortable hide-mobile' },
+    { key: 'season_ppg',      label: 'Season PPG',      type: 'num', cls: 'sortable hide-mobile' },
+    { key: 'recent_avg_pts',  label: 'Recent Avg',      type: 'num', cls: 'sortable hide-mobile' },
+  ],
+  three_pointers: [
+    { key: 'rank',           label: '#',              type: 'num', cls: 'sortable' },
+    { key: 'pitcher_name',   label: 'Player',          type: 'str', cls: 'sortable' },
+    { key: 'matchup',        label: 'Matchup',         type: 'str', cls: 'sortable' },
+    { key: 'game_time',      label: 'Game Time (CST)', type: 'str', cls: 'sortable' },
+    { key: 'predicted_ks',   label: 'Pred 3PM',        type: 'num', cls: 'sortable' },
+    { key: 'book_line',      label: 'Book Line',       type: 'num', cls: 'sortable' },
+    { key: 'edge',           label: 'Edge',            type: 'num', cls: 'sortable' },
+    { key: 'rec',            label: 'Rec',             type: null,  cls: '' },
+    { key: 'ai_score',       label: 'AI Score',        type: 'num', cls: 'sortable hide-mobile' },
+    { key: 'season_3pm',     label: 'Season 3PM',      type: 'num', cls: 'sortable hide-mobile' },
+    { key: 'recent_avg_3pm', label: 'Recent Avg',      type: 'num', cls: 'sortable hide-mobile' },
+  ],
+};
+
+function getCols() { return COLS[predType] || COLS.strikeouts; }
+
+function fmtPredicted(val) {
+  if (val == null) return '—';
+  if (predType === 'home_runs') return val.toFixed(2);   // e.g. 0.25 expected HRs
+  if (predType === 'three_pointers') return val.toFixed(1); // e.g. 2.3 expected 3PM
+  if (predType === 'points') return val.toFixed(1);         // e.g. 24.5 pts
+  return val;  // strikeouts: already rounded integer-ish
+}
+function colCount() { return getCols().length; }
+
+function renderHeader() {
+  const cols = getCols();
+  const ths = cols.map(c => {
+    const cls = [c.cls, c.key === sortCol ? (sortDir === 'asc' ? 'sort-asc' : 'sort-desc') : ''].filter(Boolean).join(' ');
+    const dt = c.type ? `data-col="${c.key}" data-type="${c.type}"` : '';
+    return `<th class="${cls}" ${dt}>${c.label}</th>`;
+  }).join('');
+  document.getElementById('pred-head').innerHTML = `<tr>${ths}</tr>`;
+
+  // re-attach sort listeners
+  document.querySelectorAll('#pred-head th.sortable').forEach(th => {
+    th.addEventListener('click', () => {
+      const col = th.dataset.col;
+      if (sortCol === col) { sortDir = sortDir === 'asc' ? 'desc' : 'asc'; }
+      else { sortCol = col; sortDir = col === 'rank' ? 'asc' : 'desc'; }
+      sortAndRender();
+    });
+  });
+}
+
+function getSortValue(p, col) {
+  switch(col) {
+    case 'rank':           return p.rank ?? 999;
+    case 'pitcher_name':   return p.pitcher_name ?? '';
+    case 'matchup':        return `${p.team} vs ${p.opponent}`;
+    case 'game_time':      return p.features?.game_datetime ?? '';
+    case 'predicted_ks':   return p.predicted_ks ?? -1;
+    case 'book_line':      return p.book_line ?? -1;
+    case 'edge':           return p.edge ?? -99;
+    case 'ai_score':       return p.ai_score ?? 0;
+    case 'k_per_9':        return p.features?.k_per_9 ?? 0;
+    case 'recent_avg_ks':  return p.features?.recent_avg_ks ?? 0;
+    case 'season_ppg':     return p.features?.season_ppg ?? 0;
+    case 'recent_avg_pts': return p.features?.recent_avg_pts ?? 0;
+    case 'hr_per_game':    return p.features?.hr_per_game ?? 0;
+    case 'recent_avg_hr':  return p.features?.recent_avg_hr ?? 0;
+    case 'season_3pm':     return p.features?.season_3pm ?? 0;
+    case 'recent_avg_3pm': return p.features?.recent_avg_3pm ?? 0;
+    default:               return 0;
+  }
+}
+
+function sortAndRender() {
+  const sorted = [...allPreds].sort((a, b) => {
+    const va = getSortValue(a, sortCol);
+    const vb = getSortValue(b, sortCol);
+    if (typeof va === 'string') return sortDir === 'asc' ? va.localeCompare(vb) : vb.localeCompare(va);
+    return sortDir === 'asc' ? va - vb : vb - va;
+  });
+  document.querySelectorAll('#pred-head th.sortable').forEach(th => {
+    th.classList.remove('sort-asc', 'sort-desc');
+    if (th.dataset.col === sortCol) th.classList.add(sortDir === 'asc' ? 'sort-asc' : 'sort-desc');
+  });
+  renderRows(sorted);
+}
+
+function renderRows(preds) {
+  const tbody = document.getElementById('pred-body');
+  const icon = sport === 'nba' ? '🏀' : '⚾';
+  if (preds.length === 0) {
+    const selectedDate = getSelectedDate();
+    const today = new Date().toISOString().split('T')[0];
+    const msg = selectedDate === today ? 'No predictions yet for today.' : `No predictions found for ${selectedDate}.`;
+    tbody.innerHTML = `<tr><td colspan="${colCount()}"><div class="empty-state">
+      <div class="icon">${icon}</div>
+      <div>${msg}</div>
+      ${isAdmin ? `<div style="margin-top:8px"><button class="btn btn-primary" onclick="triggerRun()">▶ Run Predictions Now</button></div>` : ''}
+    </div></td></tr>`;
+    return;
+  }
+
+  const rows = preds.map(p => {
+    const edge    = p.edge;
+    const edgeCls = edgeClass(edge);
+    const aiCls   = aiScoreClass(p.ai_score);
+    const rkCls   = rankClass(p.rank);
+    const recHtml = betRec(edge, p.book_line, p.ai_score);
+    const matchup = p.is_home
+      ? `${p.opponent} @ <strong>${p.team}</strong>`
+      : `<strong>${p.team}</strong> @ ${p.opponent}`;
+    const gameTime = toCST(p.features?.game_datetime);
+
+    let extraCols;
+    if (predType === 'points') {
+      extraCols = `
+        <td class="hide-mobile" style="color:var(--muted)">${p.features?.season_ppg?.toFixed(1) ?? '—'}</td>
+        <td class="hide-mobile" style="color:var(--muted)">${p.features?.recent_avg_pts?.toFixed(1) ?? '—'}</td>`;
+    } else if (predType === 'three_pointers') {
+      extraCols = `
+        <td class="hide-mobile" style="color:var(--muted)">${p.features?.season_3pm?.toFixed(1) ?? '—'}</td>
+        <td class="hide-mobile" style="color:var(--muted)">${p.features?.recent_avg_3pm?.toFixed(1) ?? '—'}</td>`;
+    } else if (predType === 'home_runs') {
+      extraCols = `
+        <td class="hide-mobile" style="color:var(--muted)">${p.features?.hr_per_game != null ? p.features.hr_per_game.toFixed(3) : '—'}</td>
+        <td class="hide-mobile" style="color:var(--muted)">${p.features?.recent_avg_hr?.toFixed(2) ?? '—'}</td>`;
+    } else {
+      extraCols = `
+        <td class="hide-mobile" style="color:var(--muted)">${p.features?.k_per_9?.toFixed(1) ?? '—'}</td>
+        <td class="hide-mobile" style="color:var(--muted)">${p.features?.recent_avg_ks?.toFixed(1) ?? '—'}</td>`;
+    }
+
+    return `<tr onclick="showDetail('${p.id}', this)" style="cursor:pointer" data-id="${p.id}"
+      data-rationale="${(p.ai_rationale || '').replace(/"/g, '&quot;')}"
+      data-features='${JSON.stringify(p.features || {})}'>
+      <td><span class="${rkCls}">${p.rank}</span></td>
+      <td><strong>${p.pitcher_name}</strong></td>
+      <td style="color:var(--muted);font-size:12px">${matchup}</td>
+      <td style="color:var(--muted);font-size:12px;white-space:nowrap">${gameTime}</td>
+      <td><strong>${fmtPredicted(p.predicted_ks)}</strong></td>
+      <td>${p.book_line ?? '—'}</td>
+      <td class="${edgeCls}">${fmtEdge(edge)}</td>
+      <td>${recHtml}</td>
+      <td class="hide-mobile"><span class="ai-score ${aiCls}">${p.ai_score ?? '—'}</span></td>
+      ${extraCols}
+    </tr>`;
+  }).join('');
+  tbody.innerHTML = rows;
+}
+
+function getSelectedDate() {
+  // Use local date (not UTC) to match server's date.today()
+  const d = new Date();
+  const local = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  return document.getElementById('date-picker').value || local;
+}
+
+async function load() {
+  document.getElementById('pred-body').innerHTML =
+    `<tr><td colspan="${colCount()}"><div class="loading"><div class="spinner"></div> Loading...</div></td></tr>`;
+
+  const selectedDate = getSelectedDate();
+  // Compare against local date (matches server's date.today())
+  const d = new Date();
+  const localToday = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  const isToday = selectedDate === localToday;
+
+  const icon = sport === 'nba' ? '🏀' : '⚾';
+  document.getElementById('page-title').textContent = isToday ? `${icon} Today's Picks` : `${icon} Picks for ${selectedDate}`;
+  const CARD_TITLES = {
+    strikeouts:    'Top Strikeout Predictions — MLB 2026',
+    home_runs:     'Top Home Run Predictions — MLB 2026',
+    points:        'Top Points Predictions — NBA 2025-26',
+    three_pointers:'Top 3-Pointer Predictions — NBA 2025-26',
+  };
+  const PLAYER_LABELS = {
+    strikeouts:    'Pitchers Ranked',
+    home_runs:     'Batters Ranked',
+    points:        'Players Ranked',
+    three_pointers:'Players Ranked',
+  };
+  document.getElementById('card-title').textContent = CARD_TITLES[predType] || CARD_TITLES.strikeouts;
+  document.getElementById('stat-players-label').textContent = PLAYER_LABELS[predType] || 'Players Ranked';
+  const CARD_SUBTITLES = {
+    strikeouts:     'Predicted Ks = expected strikeouts. Book line is the over/under.',
+    home_runs:      'Pred HR = expected home runs (e.g. 0.35 = 35% HR chance). Book line is typically 0.5 — above it means lean OVER.',
+    points:         'Pred Pts = expected points scored. Edge = predicted minus book line.',
+    three_pointers: 'Pred 3PM = expected three-pointers made. Edge = predicted minus book line.',
+  };
+  document.getElementById('card-subtitle').textContent = CARD_SUBTITLES[predType] || '';
+
+  renderHeader();
+
+  // Always use the explicit date endpoint — avoids UTC vs local timezone mismatch
+  const apiUrl = `/api/predictions/date/${selectedDate}?sport=${sport}&prediction_type=${predType}`;
+
+  const [data, statusData, cfg] = await Promise.all([
+    API.get(apiUrl),
+    API.get('/api/run/status'),
+    API.get('/api/config'),
+  ]);
+  if (!data) return;
+
+  allPreds = data.predictions || [];
+  const topN = data.top_n || 10;
+  const date = data.date || selectedDate;
+  const lastRun = statusData?.[`last_${sport}_run`];
+
+  localStorage.setItem('cb_min_score', cfg?.min_ai_score || '6');
+
+  document.getElementById('subtitle').textContent = isToday
+    ? `${date} · Top ${topN} picks · Last updated: ${lastRun ? fmtDateTime(lastRun) : 'never'}`
+    : `${date} · ${allPreds.length} predictions`;
+
+  document.getElementById('stat-games').textContent     = data.total_games || 0;
+  document.getElementById('stat-players').textContent   = allPreds.length;
+  document.getElementById('stat-with-odds').textContent = allPreds.filter(p => p.book_line != null).length;
+  document.getElementById('stat-over').textContent      = allPreds.filter(p => (p.edge || 0) > 0.5).length;
+  document.getElementById('stat-under').textContent     = allPreds.filter(p => (p.edge || 0) < -0.5).length;
+  document.getElementById('stats-row').style.display    = '';
+
+  if (email === 'dmanikonda@gmail.com') {
+    document.getElementById('btn-run').style.display = '';
+    isAdmin = true;
+  }
+
+  const rs   = statusData?.[`${sport}_predict`];
+  const rsEl = document.getElementById('run-status');
+  if (rs === 'running') {
+    rsEl.innerHTML = '<span class="spinner" style="vertical-align:middle"></span> Running...';
+    _startStatusPoll();
+  } else if (typeof rs === 'string' && rs.startsWith('error')) {
+    rsEl.innerHTML = `<span style="color:var(--red)">⚠ ${rs}</span>`;
+  } else {
+    rsEl.textContent = '';
+  }
+
+  sortAndRender();
+}
+
+function showDetail(id, row) {
+  const card = document.getElementById('tooltip-card');
+  const name = row.cells[1].textContent;
+  const rationale = row.dataset.rationale;
+  let features = {};
+  try { features = JSON.parse(row.dataset.features); } catch(e) {}
+
+  if (selectedId === id) {
+    card.style.display = 'none';
+    selectedId = null;
+    document.querySelectorAll('#pred-body tr').forEach(r => r.style.background = '');
+    return;
+  }
+  selectedId = id;
+  document.querySelectorAll('#pred-body tr').forEach(r => r.style.background = '');
+  row.style.background = 'var(--surface2)';
+  document.getElementById('tooltip-name').textContent = `${name} — Detail`;
+
+  let detailFields;
+  if (predType === 'home_runs') {
+    detailFields = {
+      'Game Time (CST)':    features.game_datetime ? toCST(features.game_datetime) : null,
+      'Expected HRs':       features.formula_hr != null ? features.formula_hr.toFixed(3) : null,
+      'Season HR/game':     features.base_hr_per_game != null ? features.base_hr_per_game.toFixed(3) : null,
+      'Recent avg HR':      features.recent_avg_hr != null ? features.recent_avg_hr.toFixed(3) : null,
+      'ISO (power)':        features.iso != null ? features.iso.toFixed(3) : null,
+      'Pitcher HR/9':       features.pitcher_hr_per_9 != null ? features.pitcher_hr_per_9.toFixed(2) : null,
+      'Pitcher factor':     features.pitcher_factor?.toFixed(3),
+      'Park factor':        features.park_factor?.toFixed(3),
+      'Home factor':        features.home_factor?.toFixed(3),
+      'Blend':              features.blend_weight,
+      'Home game':          features.is_home != null ? (features.is_home ? 'Yes' : 'No') : null,
+    };
+  } else if (predType === 'three_pointers') {
+    detailFields = {
+      'Game Time (CST)':    features.game_datetime ? toCST(features.game_datetime) : null,
+      'Expected 3PM':       features.formula_pred != null ? features.formula_pred.toFixed(2) : null,
+      'Season 3PM/game':    features.base_3pm != null ? features.base_3pm.toFixed(2) : null,
+      'Recent avg 3PM':     features.recent_avg_3pm != null ? features.recent_avg_3pm.toFixed(2) : null,
+      'Opp 3PM allowed':    features.opp_3pm_allowed != null ? features.opp_3pm_allowed.toFixed(2) + '/player' : null,
+      'Opp factor':         features.opp_factor?.toFixed(3),
+      'Pace factor':        features.pace_factor?.toFixed(3),
+      'Home factor':        features.home_factor?.toFixed(3),
+      'Minutes factor':     features.min_factor?.toFixed(3),
+      'Rest days':          features.rest_days != null ? features.rest_days : null,
+      'Blend':              features.blend_weight,
+    };
+  } else if (predType === 'points') {
+    detailFields = {
+      'Game Time (CST)':    features.game_datetime ? toCST(features.game_datetime) : null,
+      'Season PPG':         features.season_ppg?.toFixed(1),
+      'Recent avg pts':     features.recent_avg_pts?.toFixed(1),
+      'Recent avg minutes': features.recent_avg_min?.toFixed(0),
+      'Opp pts allowed/gm': features.opp_pts_all?.toFixed(1),
+      'Opp factor':         features.opp_factor?.toFixed(3),
+      'Pace factor':        features.pace_factor?.toFixed(3),
+      'Home factor':        features.home_factor?.toFixed(3),
+      'Formula pred':       features.formula_pred?.toFixed(1),
+      'Rest days':          features.rest_days != null ? features.rest_days : null,
+      'Home game':          features.is_home != null ? (features.is_home ? 'Yes' : 'No') : null,
+    };
+  } else {
+    // strikeouts
+    detailFields = {
+      'Game Time (CST)':       features.game_datetime ? toCST(features.game_datetime) : null,
+      'K/9 (season)':          features.k_per_9?.toFixed(2),
+      'Avg IP/start (recent)': features.recent_avg_ip?.toFixed(1),
+      'Recent avg Ks':         features.recent_avg_ks?.toFixed(1),
+      'Opp team K%':           features.opp_k_pct ? (features.opp_k_pct * 100).toFixed(1) + '%' : null,
+      'SwStr%':                features.swstr_pct ? (features.swstr_pct * 100).toFixed(1) + '%' : null,
+      'Stuff+':                features.stuff_plus?.toFixed(0),
+      'Formula pred':          features.formula_pred,
+      'Opp factor':            features.opp_factor?.toFixed(3),
+    };
+  }
+
+  document.getElementById('tooltip-body').innerHTML = `
+    <p style="margin-bottom:12px;color:var(--text)">${rationale || 'No rationale available.'}</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px">
+      ${Object.entries(detailFields).filter(([,v]) => v != null)
+        .map(([k,v]) => `<div style="background:var(--surface2);padding:8px 12px;border-radius:6px">
+          <div style="font-size:11px;color:var(--muted);margin-bottom:2px">${k}</div>
+          <div style="font-weight:600">${v}</div>
+        </div>`).join('')}
+    </div>`;
+  card.style.display = '';
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+let _statusPollTimer = null;
+function _startStatusPoll() {
+  if (_statusPollTimer) return; // already polling
+  _statusPollTimer = setTimeout(_pollRunStatus, 5000);
+}
+async function _pollRunStatus() {
+  _statusPollTimer = null;
+  try {
+    const status = await API.get('/api/run/status');
+    const rs = status?.[`${sport}_predict`];
+    const rsEl = document.getElementById('run-status');
+    if (rs === 'running') {
+      const resetBtn = isAdmin
+        ? ` <button class="btn" style="font-size:11px;padding:2px 8px;margin-left:6px" onclick="resetRunStatus()">✕ Reset</button>`
+        : '';
+      rsEl.innerHTML = `<span class="spinner" style="vertical-align:middle"></span> Running...${resetBtn}`;
+      _statusPollTimer = setTimeout(_pollRunStatus, 5000);
+    } else if (typeof rs === 'string' && rs.startsWith('error')) {
+      rsEl.innerHTML = `<span style="color:var(--red)">⚠ ${rs}</span>`;
+      load();
+    } else {
+      rsEl.textContent = '';
+      load();
+    }
+  } catch(e) {
+    _statusPollTimer = setTimeout(_pollRunStatus, 5000);
+  }
+}
+
+async function resetRunStatus() {
+  await API.post(`/api/run/reset?sport=${sport}`);
+  if (_statusPollTimer) { clearTimeout(_statusPollTimer); _statusPollTimer = null; }
+  document.getElementById('run-status').textContent = '';
+  load();
+}
+
+async function triggerRun() {
+  const btn = document.getElementById('btn-run');
+  btn.disabled = true;
+  btn.textContent = '⏳ Running...';
+  const selectedDate = getSelectedDate();
+  const result = await API.post(`/api/run/predict?sport=${sport}&date=${selectedDate}`);
+  if (result?.status === 'already_running') {
+    btn.disabled = false;
+    btn.textContent = '▶ Run Predictions';
+    document.getElementById('alert-area').innerHTML =
+      '<div class="alert alert-warn">A run is already in progress.</div>';
+    return;
+  }
+  if (result?.status === 'started') {
+    const alertEl = document.getElementById('alert-area');
+    alertEl.innerHTML = '<div class="alert alert-info">⏳ Predictions running... will reload when done.</div>';
+    // Poll until the run finishes, then reload the predictions for the selected date
+    const pollKey = `${sport}_predict`;
+    const poll = setInterval(async () => {
+      const status = await API.get('/api/run/status');
+      const runState = status?.[pollKey] ?? 'idle';
+      if (runState !== 'running') {
+        clearInterval(poll);
+        btn.disabled = false;
+        btn.textContent = '▶ Run Predictions';
+        alertEl.innerHTML = '<div class="alert alert-success">✓ Predictions updated.</div>';
+        // Restore the date picker to the run date and reload
+        document.getElementById('date-picker').value = selectedDate;
+        load();
+        setTimeout(() => { alertEl.innerHTML = ''; }, 4000);
+      }
+    }, 5000);
+  }
+}
+
+// Init
+document.getElementById('date-picker').value = new Date().toISOString().split('T')[0];
+document.getElementById('sidebar-root').innerHTML = renderSidebar(sport);
+renderPredTypeTabs();
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,830 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PropGenius — Model Tuning</title>
+<link rel="stylesheet" href="/static/shared.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="/static/utils.js"></script>
+<style>
+/* ── Layout ── */
+.tuning-grid {
+  display: grid;
+  grid-template-columns: 1fr 380px;
+  gap: 24px;
+  align-items: start;
+}
+@media(max-width:900px){ .tuning-grid{ grid-template-columns:1fr; } }
+
+/* ── Model tabs ── */
+.model-tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:20px; }
+.model-tab {
+  padding:7px 16px; border-radius:6px; font-size:13px; font-weight:600;
+  border:1.5px solid var(--border); background:var(--surface); color:var(--muted);
+  cursor:pointer; transition:all .15s;
+}
+.model-tab.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+.model-tab:hover:not(.active) { border-color:var(--accent); color:var(--text); }
+
+/* ── Section card ── */
+.param-card {
+  background:var(--surface); border:1px solid var(--border);
+  border-radius:10px; padding:20px; margin-bottom:16px;
+}
+.param-card h3 { font-size:14px; font-weight:700; margin:0 0 4px; color:var(--text); }
+.param-card .section-desc { font-size:12px; color:var(--muted); margin-bottom:16px; }
+
+/* ── Blend slider ── */
+.blend-track {
+  position:relative; height:36px; display:flex; align-items:center;
+  border-radius:8px; overflow:hidden; margin:10px 0;
+}
+.blend-formula { background:var(--accent); transition:width .2s; height:100%;
+  display:flex; align-items:center; justify-content:center;
+  font-size:12px; font-weight:700; color:#fff; }
+.blend-recent  { background:#7c6ff7; transition:width .2s; height:100%;
+  display:flex; align-items:center; justify-content:center;
+  font-size:12px; font-weight:700; color:#fff; }
+.blend-slider { width:100%; accent-color:var(--accent); margin:6px 0; }
+
+/* ── Factor rows ── */
+.factor-row {
+  display:grid; grid-template-columns:auto 1fr auto;
+  gap:10px; align-items:center;
+  padding:12px 0; border-bottom:1px solid var(--border);
+}
+.factor-row:last-child { border-bottom:none; }
+
+.factor-info { flex:1; }
+.factor-name { font-size:13px; font-weight:600; color:var(--text); }
+.factor-desc { font-size:11px; color:var(--muted); margin-top:2px; line-height:1.4; }
+.factor-badge {
+  display:inline-block; font-size:10px; font-weight:700; padding:1px 6px;
+  border-radius:4px; margin-left:6px; vertical-align:middle;
+}
+.badge-core     { background:#1a3a1a; color:#4caf50; }
+.badge-optional { background:#1a2a3a; color:#64b5f6; }
+.badge-new      { background:#3a1a2a; color:#f06292; }
+
+.factor-controls { display:flex; flex-direction:column; gap:4px; min-width:200px; }
+.factor-weight-row { display:flex; align-items:center; gap:8px; }
+.factor-slider { flex:1; accent-color:var(--accent); height:4px; }
+.factor-pct { font-size:12px; font-weight:700; color:var(--accent); min-width:36px; text-align:right; }
+
+/* ── Toggle ── */
+.toggle { position:relative; display:inline-block; width:36px; height:20px; flex-shrink:0; }
+.toggle input { opacity:0; width:0; height:0; }
+.toggle-slider {
+  position:absolute; inset:0; border-radius:20px;
+  background:var(--border); transition:.2s; cursor:pointer;
+}
+.toggle-slider:before {
+  content:''; position:absolute; height:14px; width:14px;
+  left:3px; bottom:3px; background:#fff; border-radius:50%; transition:.2s;
+}
+.toggle input:checked + .toggle-slider { background:var(--accent); }
+.toggle input:checked + .toggle-slider:before { transform:translateX(16px); }
+.factor-row.disabled { opacity:.45; }
+
+/* ── Impact indicator ── */
+.factor-impact {
+  font-size:11px; font-weight:700; padding:2px 7px; border-radius:12px;
+  white-space:nowrap;
+}
+.impact-up   { background:#1a3a1a; color:#66bb6a; }
+.impact-down { background:#3a1a1a; color:#ef5350; }
+.impact-neu  { background:var(--surface2); color:var(--muted); }
+
+/* ── Formula preview ── */
+.formula-preview {
+  background:var(--surface2); border:1px solid var(--border);
+  border-radius:8px; padding:14px; font-size:12px; font-family:monospace;
+  color:var(--text); line-height:1.8;
+}
+.formula-preview .step { display:flex; justify-content:space-between; }
+.formula-preview .step .label { color:var(--muted); }
+.formula-preview .step .val   { color:var(--accent); font-weight:700; }
+.formula-preview .result {
+  margin-top:8px; padding-top:8px; border-top:1px solid var(--border);
+  font-size:14px; font-weight:700; color:var(--text);
+  display:flex; justify-content:space-between;
+}
+
+/* ── Right panel ── */
+.tip-card {
+  background:var(--surface); border:1px solid var(--border);
+  border-radius:10px; padding:18px; margin-bottom:16px;
+}
+.tip-card h3 { font-size:14px; font-weight:700; margin:0 0 12px; }
+.tip-item {
+  display:flex; gap:10px; align-items:flex-start;
+  padding:8px 0; border-bottom:1px solid var(--border);
+  font-size:12px; line-height:1.5;
+}
+.tip-item:last-child { border-bottom:none; }
+.tip-icon { font-size:16px; flex-shrink:0; margin-top:1px; }
+.tip-text strong { display:block; color:var(--text); font-size:12px; }
+.tip-text span   { color:var(--muted); }
+
+.idea-item {
+  padding:10px 0; border-bottom:1px solid var(--border); font-size:12px;
+}
+.idea-item:last-child { border-bottom:none; }
+.idea-name { font-weight:700; color:var(--text); margin-bottom:2px; }
+.idea-why  { color:var(--muted); line-height:1.4; }
+.idea-tag  { display:inline-block; font-size:10px; font-weight:700; padding:1px 7px;
+             border-radius:4px; background:#1a2a3a; color:#64b5f6; margin-top:4px; }
+
+/* ── Save bar ── */
+.save-bar {
+  display:flex; align-items:center; justify-content:space-between;
+  gap:12px; flex-wrap:wrap; margin-bottom:20px;
+  padding:12px 16px; background:var(--surface); border:1px solid var(--border);
+  border-radius:8px;
+}
+.save-bar .save-info { font-size:12px; color:var(--muted); }
+.accuracy-bar { height:6px; border-radius:3px; background:var(--border); overflow:hidden; margin-top:4px; }
+.accuracy-fill { height:100%; border-radius:3px; background:var(--accent); transition:width .3s; }
+
+/* ── Day accuracy table ── */
+.acc-table { width:100%; border-collapse:collapse; font-size:12px; }
+.acc-table th { color:var(--muted); font-weight:600; text-align:left; padding:4px 6px; border-bottom:1px solid var(--border); }
+.acc-table td { padding:5px 6px; border-bottom:1px solid var(--border); }
+.acc-table tr:last-child td { border-bottom:none; }
+</style>
+</head>
+<body>
+<div id="nav-root"></div>
+
+<div class="main-content" style="max-width:1200px;margin:0 auto;padding:24px 16px">
+
+  <div class="page-header" style="margin-bottom:20px">
+    <h1>Model Parameters &amp; Tuning</h1>
+    <p style="color:var(--muted);font-size:13px;margin-top:4px">
+      Understand every factor driving each prediction. Adjust weights, toggle features, and see how changes affect outputs.
+    </p>
+  </div>
+
+  <!-- Save bar -->
+  <div class="save-bar">
+    <div>
+      <div class="save-info" id="save-info">No custom config saved — using model defaults.</div>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button class="btn" onclick="resetConfig()">↺ Reset Defaults</button>
+      <button class="btn btn-primary" onclick="saveConfig()">💾 Save Config</button>
+    </div>
+  </div>
+
+  <!-- Model selector -->
+  <div class="model-tabs" id="model-tabs">
+    <button class="model-tab active" onclick="selectModel('mlb_strikeouts',this)">⚾ MLB Strikeouts</button>
+    <button class="model-tab" onclick="selectModel('mlb_home_runs',this)">⚾ MLB Home Runs</button>
+    <button class="model-tab" onclick="selectModel('nba_points',this)">🏀 NBA Points</button>
+    <button class="model-tab" onclick="selectModel('nba_three_pm',this)">🏀 NBA 3-Pointers</button>
+  </div>
+
+  <div class="tuning-grid">
+    <!-- Left: parameters -->
+    <div>
+      <!-- Blend -->
+      <div class="param-card">
+        <h3>Formula vs. Recent Form Blend</h3>
+        <div class="section-desc" id="blend-desc"></div>
+        <div class="blend-track" id="blend-track">
+          <div class="blend-formula" id="blend-formula-bar"></div>
+          <div class="blend-recent" id="blend-recent-bar"></div>
+        </div>
+        <input type="range" min="0" max="100" class="blend-slider" id="blend-slider" oninput="onBlendChange(this.value)">
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:2px">
+          <span>100% Formula (stable averages)</span>
+          <span>100% Recent Form (hot/cold streaks)</span>
+        </div>
+      </div>
+
+      <!-- Factors -->
+      <div class="param-card">
+        <h3>Multiplier Factors</h3>
+        <div class="section-desc">
+          Each factor adjusts the base prediction up or down. Weight 100% = current model strength.
+          0% = disabled (neutral, no adjustment). Drag to amplify or reduce any factor.
+        </div>
+        <div id="factors-container"></div>
+      </div>
+
+      <!-- Formula preview -->
+      <div class="param-card">
+        <h3>Live Formula Preview <span style="color:var(--muted);font-weight:400;font-size:12px">— sample player</span></h3>
+        <div class="section-desc">Shows how the current settings would compute a prediction for a typical player.</div>
+        <div class="formula-preview" id="formula-preview"></div>
+      </div>
+    </div>
+
+    <!-- Right: tips & ideas -->
+    <div>
+      <!-- Fine-tuning guide -->
+      <div class="tip-card">
+        <h3>Day-by-Day Fine-Tuning Guide</h3>
+        <div class="tip-item">
+          <div class="tip-icon">📊</div>
+          <div class="tip-text">
+            <strong>Compare predicted vs. actual daily</strong>
+            <span>After each game night, check the Accuracy page. If predictions consistently run high (e.g. K predictions 2+ above actuals), reduce the Opponent K% or SwStr% weight.</span>
+          </div>
+        </div>
+        <div class="tip-item">
+          <div class="tip-icon">🔥</div>
+          <div class="tip-text">
+            <strong>Increase recent-form blend during hot/cold streaks</strong>
+            <span>When a player is clearly on a 5-game hot streak, push the Recent Form blend to 60–70%. During slumps, the formula's season averages are more reliable.</span>
+          </div>
+        </div>
+        <div class="tip-item">
+          <div class="tip-icon">🏟️</div>
+          <div class="tip-text">
+            <strong>Verify park factors each series</strong>
+            <span>Coors Field (COL) suppresses Ks and inflates HRs dramatically. If weather is unusually cold or windy, manually reduce park HR factor weight that day.</span>
+          </div>
+        </div>
+        <div class="tip-item">
+          <div class="tip-icon">😴</div>
+          <div class="tip-text">
+            <strong>Amplify rest factor on back-to-backs</strong>
+            <span>NBA back-to-back games (rest_days=1) are heavily underperformed. Try pushing Rest Factor to 150% during high B2B nights to catch more unders.</span>
+          </div>
+        </div>
+        <div class="tip-item">
+          <div class="tip-icon">📅</div>
+          <div class="tip-text">
+            <strong>Lower sample-size weight early in season</strong>
+            <span>Before April 15 (MLB) or November 30 (NBA), recent-form data is noisy. Keep blend below 35% recent form until 20+ games played.</span>
+          </div>
+        </div>
+        <div class="tip-item">
+          <div class="tip-icon">💰</div>
+          <div class="tip-text">
+            <strong>Focus on high-edge predictions only</strong>
+            <span>Filter for AI Score ≥ 7 and edge ≥ +0.8. These are statistically the best long-term bets. Track win rate separately for edge ≥ 1.0 vs edge 0.5–1.0.</span>
+          </div>
+        </div>
+        <div class="tip-item">
+          <div class="tip-icon">🎯</div>
+          <div class="tip-text">
+            <strong>Track RMSE per factor weekly</strong>
+            <span>Root Mean Square Error per prediction type tells you which factor is most wrong. If park factor RMSE is high on HR, reduce its weight until the data improves.</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- New parameter ideas -->
+      <div class="tip-card" id="ideas-panel">
+        <h3>Suggested New Parameters to Explore</h3>
+        <div id="ideas-list"></div>
+      </div>
+
+      <!-- Accuracy tracker -->
+      <div class="tip-card">
+        <h3>Tuning Checklist</h3>
+        <div class="tip-item">
+          <div class="tip-icon">☑️</div>
+          <div class="tip-text">
+            <strong>Week 1: Establish baseline accuracy</strong>
+            <span>Run predictions daily for 7 days. Record predicted vs actual. Identify which model (K, HR, Pts, 3PM) has highest RMSE.</span>
+          </div>
+        </div>
+        <div class="tip-item">
+          <div class="tip-icon">☑️</div>
+          <div class="tip-text">
+            <strong>Week 2: Adjust the worst-performing factor</strong>
+            <span>Reduce the weight of the factor that shows the most variance vs actual outcomes. Save config and compare next 7 days.</span>
+          </div>
+        </div>
+        <div class="tip-item">
+          <div class="tip-icon">☑️</div>
+          <div class="tip-text">
+            <strong>Week 3: Experiment with new parameters</strong>
+            <span>Pick one "Suggested New Parameter" from above. Add it to the Python model, run predictions, and A/B compare against saved config.</span>
+          </div>
+        </div>
+        <div class="tip-item">
+          <div class="tip-icon">☑️</div>
+          <div class="tip-text">
+            <strong>Ongoing: Track edge hit rate</strong>
+            <span>Goal: > 54% win rate on edges ≥ 0.8. Below 52%? The model needs recalibration. Above 58%? You may be overfit — test on a new date range.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ── Model definitions ────────────────────────────────────────────────────────
+
+const MODELS = {
+  mlb_strikeouts: {
+    label: 'MLB Strikeouts',
+    blendDesc: 'How much weight to give the mathematical formula (based on K/9, park, matchup) vs. the pitcher\'s recent 5-start average strikeouts.',
+    defaultBlend: 65, // % formula (100-this = % recent)
+    samplePlayer: { name: 'Corbin Burnes', team: 'ARI', opp: 'LAD' },
+    sampleBase: 6.8,
+    sampleLabel: 'predicted strikeouts',
+    factors: [
+      {
+        id: 'opp_k',
+        name: 'Opponent K%',
+        badge: 'core',
+        desc: 'Adjusts prediction based on how often the opposing lineup strikes out. Teams like MIA (high K%) boost predictions; contact teams like MIN reduce them.',
+        defaultWeight: 100,
+        sampleFactor: 1.08,
+        direction: 'up',
+        currentValue: 'opp_k_pct / 0.232 → clamped [0.75–1.30]',
+        ideas: 'Could split by L/R pitcher vs L/R heavy lineups for more precision.'
+      },
+      {
+        id: 'swstr',
+        name: 'SwStr% (Whiff Rate)',
+        badge: 'optional',
+        desc: 'Swinging-strike percentage from FanGraphs. The single best leading indicator of strikeout ability. Higher SwStr% = more swing-and-miss, more Ks.',
+        defaultWeight: 100,
+        sampleFactor: 1.05,
+        direction: 'up',
+        currentValue: 'swstr_pct / 0.114 → clamped [0.70–1.30]',
+        ideas: 'Could be weighted more heavily when SwStr% sample > 60 IP.'
+      },
+      {
+        id: 'stuff_plus',
+        name: 'Stuff+',
+        badge: 'optional',
+        desc: 'FanGraphs composite pitch quality metric. 100 = league avg. Above 110 = elite pitch movement/velocity. Best for identifying breakout pitchers.',
+        defaultWeight: 100,
+        sampleFactor: 1.03,
+        direction: 'up',
+        currentValue: 'stuff_plus / 100 → clamped [0.80–1.20]',
+        ideas: 'Combine with SwStr% for a "nasty factor" composite.'
+      },
+      {
+        id: 'park_k',
+        name: 'Park K Factor',
+        badge: 'core',
+        desc: 'Each ballpark affects strikeout rates differently. Wrigley (CHC +6%), Globe Life (TEX +4%) favor Ks. Coors Field (COL -8%) suppresses them.',
+        defaultWeight: 100,
+        sampleFactor: 1.04,
+        direction: 'up',
+        currentValue: 'park-specific multiplier [0.92–1.06]',
+        ideas: 'Add weather: cold temperatures (< 50°F) reduce run scoring and shift Ks up slightly.'
+      },
+      {
+        id: 'home',
+        name: 'Home Advantage',
+        badge: 'core',
+        desc: 'Home pitchers perform ~3% better, away pitchers ~3% worse — due to crowd noise, familiarity with mound, and travel fatigue for opponents.',
+        defaultWeight: 100,
+        sampleFactor: 1.03,
+        direction: 'up',
+        currentValue: 'home: ×1.03 | away: ×0.97',
+        ideas: 'Reduce this factor for teams with notoriously quiet home stadiums.'
+      },
+      {
+        id: 'rest',
+        name: 'Rest Days',
+        badge: 'core',
+        desc: 'Short rest (≤3 days) reduces Ks by ~6%. Extra rest (≥6 days) adds ~3%. Pitchers on normal 4-5 day rest get no adjustment.',
+        defaultWeight: 100,
+        sampleFactor: 1.0,
+        direction: 'neu',
+        currentValue: '≤3 days: ×0.94 | ≥6 days: ×1.03 | normal: ×1.0',
+        ideas: 'Bullpen usage matters too — if the pen pitched 15+ innings last 3 days, starters may be asked to go deeper.'
+      },
+    ],
+    ideas: [
+      { name: 'Weather (Temperature + Wind)', why: 'Cold games (<50°F) suppress offense and can increase Ks. Wind blowing in reduces HRs. OpenWeatherMap API is free.', tag: 'High Impact' },
+      { name: 'Pitcher vs. Lineup Handedness', why: 'A lefty facing a right-heavy lineup has a big advantage. Current model ignores L/R splits — adding them could cut prediction error by ~8%.', tag: 'High Impact' },
+      { name: 'Batter Exit Velocity (avg EV)', why: 'Lineups with high average exit velocity make contact harder for pitchers — correlates inversely with K rate.', tag: 'Medium Impact' },
+      { name: 'Umpire K Rate', why: 'Some umpires call wide strike zones (more Ks), others are tight. Ump tendencies are publicly available and stable year-to-year.', tag: 'Medium Impact' },
+      { name: 'Pitcher Pitch Count Pace', why: 'Pitchers who eat more pitches per out get pulled sooner — fewer innings = fewer Ks. Current model uses recent avg IP but not pitch efficiency.', tag: 'Medium Impact' },
+      { name: 'Vegas Implied Team Totals', why: 'If Vegas has the game total at 6.5 vs 9.0, that encodes a huge amount of matchup data. Use the implied team total as a prior for Ks/HRs.', tag: 'New Angle' },
+    ]
+  },
+
+  mlb_home_runs: {
+    label: 'MLB Home Runs',
+    blendDesc: 'Formula (based on batter HR rate, pitcher tendency, park) vs. recent 10-game HR average. Recent form matters more for hot/cold streaks.',
+    defaultBlend: 60,
+    samplePlayer: { name: 'Kyle Schwarber', team: 'PHI', opp: 'NYM' },
+    sampleBase: 0.28,
+    sampleLabel: 'expected HRs (e.g. 0.28 = 28% chance)',
+    factors: [
+      {
+        id: 'pitcher_hr',
+        name: 'Pitcher HR/9 Factor',
+        badge: 'core',
+        desc: 'How many home runs the opposing starter allows per 9 innings vs. league avg (1.20). High HR-prone pitchers like Joe Ross significantly boost HR predictions.',
+        defaultWeight: 100,
+        sampleFactor: 1.18,
+        direction: 'up',
+        currentValue: 'pitcher_hr_per_9 / 1.20 → clamped [0.60–1.60]',
+        ideas: 'Could split by pitch type — fly-ball pitchers give up more HRs to power hitters.'
+      },
+      {
+        id: 'park_hr',
+        name: 'Park HR Factor',
+        badge: 'core',
+        desc: 'Ballpark size, altitude, and wind patterns dramatically affect HR rates. Coors (COL +20%), Fenway (BOS +12%), Petco Park (SD -8%) are major outliers.',
+        defaultWeight: 100,
+        sampleFactor: 1.05,
+        direction: 'up',
+        currentValue: 'park-specific multiplier [0.94–1.20]',
+        ideas: 'Add wind direction/speed: tailwind at Wrigley can add 15% to HR rates.'
+      },
+      {
+        id: 'iso',
+        name: 'ISO (Isolated Power)',
+        badge: 'core',
+        desc: 'Slugging% minus Batting Avg = pure extra-base-hit power. League avg is 0.150. Elite power hitters (Schwarber, Judge) run 0.250+. Best single-stat HR predictor.',
+        defaultWeight: 100,
+        sampleFactor: 1.15,
+        direction: 'up',
+        currentValue: 'iso / 0.150 → clamped [0.70–1.40]',
+        ideas: 'Combine ISO with launch angle for a composite power score.'
+      },
+      {
+        id: 'home_hr',
+        name: 'Home Advantage',
+        badge: 'core',
+        desc: 'Home batters hit ~4% more HRs, away batters ~4% fewer. Home fans and familiar park conditions have a measurable effect on power hitters.',
+        defaultWeight: 100,
+        sampleFactor: 1.04,
+        direction: 'up',
+        currentValue: 'home: ×1.04 | away: ×0.96',
+        ideas: 'Some parks have a larger home batter advantage (Fenway Green Monster).'
+      },
+    ],
+    ideas: [
+      { name: 'Launch Angle (avg degrees)', why: 'Players with avg launch angle 15–30° are optimal HR producers. Batters with 8° or <5° average have poor HR upside regardless of exit velocity.', tag: 'High Impact' },
+      { name: 'Exit Velocity (avg mph)', why: 'Hard contact is the #1 HR predictor at the individual level. Statcast provides this. Combine with launch angle for a "barrel rate" proxy.', tag: 'High Impact' },
+      { name: 'Pitcher Fly Ball % (FB%)', why: 'Pitchers who induce more fly balls give up more HRs. A power hitter vs a fly-ball pitcher is a premium HR spot.', tag: 'Medium Impact' },
+      { name: 'Batter HR vs LHP/RHP Split', why: 'Most power hitters have a dominant-side platoon advantage. Schwarber vs RHP is elite; Schwarber vs LHP drops 30%.', tag: 'High Impact' },
+      { name: 'Weather / Wind Speed', why: 'Wind blowing out at 15+ mph adds 10–15% to HR rates at many parks. Freely available from weather APIs.', tag: 'Medium Impact' },
+      { name: 'Barrel Rate %', why: 'The % of at-bats that result in a "barrel" (hard contact at optimal launch angle) is the best Statcast HR predictor. Currently using ISO as a proxy.', tag: 'Premium Data' },
+    ]
+  },
+
+  nba_points: {
+    label: 'NBA Points',
+    blendDesc: 'Formula (season PPG adjusted for matchup/pace/home) vs. last 5 games average points. Recent form captures hot streaks but can overfit on small samples.',
+    defaultBlend: 55,
+    samplePlayer: { name: 'Luka Dončić', team: 'DAL', opp: 'PHX' },
+    sampleBase: 28.4,
+    sampleLabel: 'predicted points',
+    factors: [
+      {
+        id: 'opp_def',
+        name: 'Opponent Defense (Pts Allowed)',
+        badge: 'core',
+        desc: 'Teams allowing more than the 113 pt/game league avg are "soft" defenses that inflate scoring. Elite defenses like BOS or MEM suppress scoring by 8–10%.',
+        defaultWeight: 100,
+        sampleFactor: 1.06,
+        direction: 'up',
+        currentValue: '113.0 / opp_pts_all → clamped [0.80–1.20]',
+        ideas: 'Use opponent DRTG (Defensive Rating) instead of raw points allowed — more pace-adjusted.'
+      },
+      {
+        id: 'pace',
+        name: 'Game Pace Factor',
+        badge: 'core',
+        desc: 'High-pace teams (OKC, SAC ~102+ possessions) create more scoring opportunities for both sides. Slow-pace teams (NYK, MEM ~96) reduce totals.',
+        defaultWeight: 100,
+        sampleFactor: 1.02,
+        direction: 'up',
+        currentValue: 'avg_pace / 99.5 → clamped [0.92–1.08]',
+        ideas: 'Consider combining team pace + opponent pace (actual game pace correlates better).'
+      },
+      {
+        id: 'home_nba',
+        name: 'Home Advantage',
+        badge: 'core',
+        desc: 'Home players score ~3% more than away. Crowd effects, sleep quality, and eliminating travel fatigue consistently lift home performance.',
+        defaultWeight: 100,
+        sampleFactor: 1.03,
+        direction: 'up',
+        currentValue: 'home: ×1.03 | away: ×0.97',
+        ideas: 'Some arenas have a larger effect (Moda Center, Chase Center) — could calibrate per arena.'
+      },
+      {
+        id: 'minutes',
+        name: 'Minutes Trend Factor',
+        badge: 'core',
+        desc: 'If a player\'s recent minutes (last 5 games) are higher than their season avg, they\'re likely getting a larger role. This adjusts scoring expectations accordingly.',
+        defaultWeight: 100,
+        sampleFactor: 1.0,
+        direction: 'neu',
+        currentValue: 'recent_avg_min / season_avg_min → clamped [0.75–1.25]',
+        ideas: 'Weight this more heavily when a teammate is out — usage rates spike on injury-depleted rosters.'
+      },
+      {
+        id: 'rest_nba',
+        name: 'Rest (Back-to-Back)',
+        badge: 'core',
+        desc: 'Players on the second night of a back-to-back score ~4% less. Players with 4+ days rest score ~2% more. Heavy effect for older players and big men.',
+        defaultWeight: 100,
+        sampleFactor: 1.0,
+        direction: 'neu',
+        currentValue: 'B2B (1 day rest): ×0.96 | 4+ rest: ×1.02 | normal: ×1.0',
+        ideas: 'Weight older players (35+) more heavily on B2B — fatigue effect is significantly larger.'
+      },
+    ],
+    ideas: [
+      { name: 'Usage Rate (USG%)', why: 'The % of team plays used by this player when on court is the best predictor of scoring opportunity. Currently inferring from PPG alone.', tag: 'High Impact' },
+      { name: 'Opponent PG/SG/SF/PF/C Defense by Position', why: 'Some defenses are strong against guards but weak against bigs. Matching player position vs positional D-rating adds meaningful precision.', tag: 'High Impact' },
+      { name: 'Player Minutes Projection', why: 'In close games, stars play more. In blowouts, they sit. Vegas point spread predicts game competitiveness → minutes opportunity.', tag: 'High Impact' },
+      { name: 'Injury Reports (Teammates Out)', why: 'When a star teammate is injured, usage and scoring skyrocket for the next player. Scrape NBA injury reports daily.', tag: 'Medium Impact' },
+      { name: 'True Shooting % (TS%)', why: 'Captures scoring efficiency across 2PT, 3PT, and FT. Players on efficient stretches score more with fewer possessions.', tag: 'Medium Impact' },
+      { name: 'Vegas Game Total (O/U)', why: 'The Vegas game total is the most predictive aggregate signal for both teams\' scoring. A 230 total game implies more scoring opportunities than a 210 total.', tag: 'New Angle' },
+    ]
+  },
+
+  nba_three_pm: {
+    label: 'NBA 3-Pointers',
+    blendDesc: 'Formula (season 3PM rate adjusted for opponent defense and pace) vs. recent 5-game 3PM average. Hot shooting stretches are real but noisy — use caution above 60% recent.',
+    defaultBlend: 55,
+    samplePlayer: { name: 'Stephen Curry', team: 'GSW', opp: 'PHX' },
+    sampleBase: 4.2,
+    sampleLabel: 'predicted 3-pointers',
+    factors: [
+      {
+        id: 'opp_3p_def',
+        name: 'Opponent 3P Defense',
+        badge: 'core',
+        desc: 'Teams allowing more 3-pointers than league average (1.8 per opposing player) are weak perimeter defenders. Strong 3P defenses like BOS reduce expected 3PM by 15–20%.',
+        defaultWeight: 100,
+        sampleFactor: 1.12,
+        direction: 'up',
+        currentValue: 'opp_3pm_allow / 1.8 → clamped [0.70–1.30]',
+        ideas: 'Split by corner 3s allowed vs above-the-break — shot type matters for prediction accuracy.'
+      },
+      {
+        id: 'pace_3pm',
+        name: 'Game Pace Factor',
+        badge: 'core',
+        desc: 'Faster pace = more possessions = more 3P attempts. High-pace teams (SAC, OKC) see 10–15% more 3P attempts per game than slow-pace teams.',
+        defaultWeight: 100,
+        sampleFactor: 1.04,
+        direction: 'up',
+        currentValue: 'avg_pace / 99.5 → clamped [0.92–1.08]',
+        ideas: 'Could weight specifically by opponent pace (not avg) — some teams slow down regardless of opponent style.'
+      },
+      {
+        id: 'home_3pm',
+        name: 'Home Advantage',
+        badge: 'core',
+        desc: 'Home shooters get a ~2% boost — crowd support and familiarity with the basket height/depth. Smaller effect than points overall since 3PM is more skill-driven.',
+        defaultWeight: 100,
+        sampleFactor: 1.02,
+        direction: 'up',
+        currentValue: 'home: ×1.02 | away: ×0.98',
+        ideas: 'Some courts (Chase Center backdrop) may have a larger visual comfort effect for shooters.'
+      },
+      {
+        id: 'min_3pm',
+        name: 'Minutes Trend Factor',
+        badge: 'core',
+        desc: 'More minutes = more 3-point attempts. Players in expanded roles (injury fill-ins, lineup changes) get significantly more attempts and should be adjusted upward.',
+        defaultWeight: 100,
+        sampleFactor: 1.0,
+        direction: 'neu',
+        currentValue: 'recent_avg_min / season_avg_min → clamped [0.75–1.25]',
+        ideas: 'Augment with actual recent 3PA (attempts) when available — more direct than minutes.'
+      },
+      {
+        id: 'rest_3pm',
+        name: 'Rest (Back-to-Back)',
+        badge: 'core',
+        desc: 'On back-to-backs, shooters show ~5% reduced 3PM — legs are tired, arc suffers, and shooting form breaks down more than physical play.',
+        defaultWeight: 100,
+        sampleFactor: 1.0,
+        direction: 'neu',
+        currentValue: 'B2B: ×0.95 | 4+ rest: ×1.02 | normal: ×1.0',
+        ideas: 'Track which shooters specifically degrade on B2B — some players (KD, Curry) show minimal rest effect.'
+      },
+    ],
+    ideas: [
+      { name: '3-Point Attempt Rate (3PAr)', why: 'What % of this player\'s shots are 3s? A high 3PAr shooter who gets open looks has high 3PM upside. Currently we use 3PM directly.', tag: 'High Impact' },
+      { name: '3P% vs Specific Defenses', why: 'Some shooters historically destroy certain teams — track historical 3P% matchup data to weight opponent defense factor more precisely.', tag: 'Medium Impact' },
+      { name: 'Corner 3 vs. Catch-and-Shoot Rate', why: 'Corner 3s are more efficient. Players who primarily take corner 3s vs ball-handlers who create their own 3s have different predictability profiles.', tag: 'Premium Data' },
+      { name: 'Off-Ball Movement Score', why: 'Second Spectrum tracking data shows how much a player moves without the ball. High off-ball movement = more open 3P catch-and-shoot looks.', tag: 'Premium Data' },
+      { name: 'Vegas 3P Props Line', why: 'If a book sets a player at 2.5 3PM and the model says 3.4, that\'s a massive +0.9 edge. Incorporate the line as a prior to calibrate predictions.', tag: 'New Angle' },
+      { name: 'Hot Hand Detection (rolling 3P%)', why: 'Players on a 5-game 3P% > 45% are genuinely on a hot streak. Add a hot-hand multiplier of 1.10 when rolling 3P% > 150% of season average.', tag: 'High Impact' },
+    ]
+  },
+};
+
+// ── State ────────────────────────────────────────────────────────────────────
+
+let currentModel = 'mlb_strikeouts';
+let config = {};
+
+function loadConfig() {
+  try { config = JSON.parse(localStorage.getItem('cb_model_config') || '{}'); }
+  catch(e) { config = {}; }
+}
+
+function getVal(modelKey, factorId, defaultVal) {
+  return config[modelKey]?.[factorId] ?? defaultVal;
+}
+
+function setVal(modelKey, factorId, val) {
+  if (!config[modelKey]) config[modelKey] = {};
+  config[modelKey][factorId] = val;
+}
+
+function saveConfig() {
+  localStorage.setItem('cb_model_config', JSON.stringify(config));
+  const now = new Date().toLocaleTimeString();
+  document.getElementById('save-info').textContent = `Config saved at ${now}. Refresh predictions to apply.`;
+}
+
+function resetConfig() {
+  config = {};
+  localStorage.removeItem('cb_model_config');
+  document.getElementById('save-info').textContent = 'Config reset to model defaults.';
+  renderModel(currentModel);
+}
+
+// ── Render ───────────────────────────────────────────────────────────────────
+
+function selectModel(key, btn) {
+  currentModel = key;
+  document.querySelectorAll('.model-tab').forEach(t => t.classList.remove('active'));
+  btn.classList.add('active');
+  renderModel(key);
+}
+
+function renderModel(key) {
+  const m = MODELS[key];
+
+  // Blend
+  document.getElementById('blend-desc').textContent = m.blendDesc;
+  const blendVal = getVal(key, '__blend', m.defaultBlend);
+  const sliderEl = document.getElementById('blend-slider');
+  sliderEl.value = 100 - blendVal; // slider = recent %
+  updateBlendBars(blendVal);
+
+  // Factors
+  const container = document.getElementById('factors-container');
+  container.innerHTML = m.factors.map(f => {
+    const weight = getVal(key, f.id, f.defaultWeight);
+    const enabled = getVal(key, f.id + '_on', true);
+    const badgeClass = `badge-${f.badge}`;
+    const badgeLabel = f.badge === 'core' ? 'Core' : f.badge === 'optional' ? 'Optional' : 'New';
+    return `
+    <div class="factor-row ${enabled ? '' : 'disabled'}" id="row-${f.id}">
+      <label class="toggle" title="${enabled ? 'Disable' : 'Enable'} this factor">
+        <input type="checkbox" ${enabled ? 'checked' : ''} onchange="onToggle('${f.id}', this.checked)">
+        <span class="toggle-slider"></span>
+      </label>
+      <div class="factor-info">
+        <div class="factor-name">
+          ${f.name}
+          <span class="factor-badge ${badgeClass}">${badgeLabel}</span>
+        </div>
+        <div class="factor-desc">${f.desc}</div>
+        <div style="font-size:10px;color:var(--muted);margin-top:4px;font-family:monospace">${f.currentValue}</div>
+      </div>
+      <div class="factor-controls">
+        <div class="factor-weight-row">
+          <input type="range" min="0" max="200" value="${weight}"
+            class="factor-slider" id="slider-${f.id}"
+            oninput="onWeightChange('${f.id}', this.value)"
+            ${enabled ? '' : 'disabled'}>
+          <span class="factor-pct" id="pct-${f.id}">${weight}%</span>
+        </div>
+        <span class="factor-impact ${getImpactClass(f, weight, enabled)}" id="impact-${f.id}">
+          ${getImpactLabel(f, weight, enabled)}
+        </span>
+      </div>
+    </div>`;
+  }).join('');
+
+  // Ideas
+  const ideasList = document.getElementById('ideas-list');
+  ideasList.innerHTML = m.ideas.map(i => `
+    <div class="idea-item">
+      <div class="idea-name">${i.name}</div>
+      <div class="idea-why">${i.why}</div>
+      <span class="idea-tag">${i.tag}</span>
+    </div>`).join('');
+
+  updateFormulaPreview();
+}
+
+function updateBlendBars(formulaPct) {
+  const recentPct = 100 - formulaPct;
+  document.getElementById('blend-formula-bar').style.width = formulaPct + '%';
+  document.getElementById('blend-formula-bar').textContent = formulaPct > 15 ? `Formula ${formulaPct}%` : '';
+  document.getElementById('blend-recent-bar').style.width = recentPct + '%';
+  document.getElementById('blend-recent-bar').textContent = recentPct > 15 ? `Recent ${recentPct}%` : '';
+}
+
+function onBlendChange(recentPct) {
+  const formulaPct = 100 - parseInt(recentPct);
+  setVal(currentModel, '__blend', formulaPct);
+  updateBlendBars(formulaPct);
+  updateFormulaPreview();
+}
+
+function onWeightChange(factorId, val) {
+  val = parseInt(val);
+  setVal(currentModel, factorId, val);
+  document.getElementById('pct-' + factorId).textContent = val + '%';
+  const f = MODELS[currentModel].factors.find(x => x.id === factorId);
+  const enabled = getVal(currentModel, factorId + '_on', true);
+  document.getElementById('impact-' + factorId).className = `factor-impact ${getImpactClass(f, val, enabled)}`;
+  document.getElementById('impact-' + factorId).textContent = getImpactLabel(f, val, enabled);
+  updateFormulaPreview();
+}
+
+function onToggle(factorId, checked) {
+  setVal(currentModel, factorId + '_on', checked);
+  const row = document.getElementById('row-' + factorId);
+  const slider = document.getElementById('slider-' + factorId);
+  row.classList.toggle('disabled', !checked);
+  slider.disabled = !checked;
+  const f = MODELS[currentModel].factors.find(x => x.id === factorId);
+  const weight = getVal(currentModel, factorId, f.defaultWeight);
+  document.getElementById('impact-' + factorId).className = `factor-impact ${getImpactClass(f, weight, checked)}`;
+  document.getElementById('impact-' + factorId).textContent = getImpactLabel(f, weight, checked);
+  updateFormulaPreview();
+}
+
+function getEffectiveFactor(f, weight, enabled) {
+  if (!enabled) return 1.0;
+  // factor = 1 + (sampleFactor - 1) * (weight / 100)
+  return 1.0 + (f.sampleFactor - 1.0) * (weight / 100);
+}
+
+function getImpactClass(f, weight, enabled) {
+  if (!enabled || weight === 0) return 'impact-neu';
+  const eff = getEffectiveFactor(f, weight, enabled);
+  if (eff > 1.005) return 'impact-up';
+  if (eff < 0.995) return 'impact-down';
+  return 'impact-neu';
+}
+
+function getImpactLabel(f, weight, enabled) {
+  if (!enabled || weight === 0) return 'OFF (neutral)';
+  const eff = getEffectiveFactor(f, weight, enabled);
+  const pct = ((eff - 1.0) * 100).toFixed(1);
+  if (eff > 1.005) return `+${pct}% boost`;
+  if (eff < 0.995) return `${pct}% reduce`;
+  return 'Neutral';
+}
+
+function updateFormulaPreview() {
+  const m = MODELS[currentModel];
+  const formulaPct = getVal(currentModel, '__blend', m.defaultBlend);
+  const recentPct = 100 - formulaPct;
+
+  let formulaResult = m.sampleBase;
+  const steps = [];
+
+  m.factors.forEach(f => {
+    const weight  = getVal(currentModel, f.id, f.defaultWeight);
+    const enabled = getVal(currentModel, f.id + '_on', true);
+    const eff = getEffectiveFactor(f, weight, enabled);
+    formulaResult *= eff;
+    const pct = ((eff - 1.0) * 100).toFixed(1);
+    const sign = eff >= 1 ? '+' : '';
+    const col = eff > 1.005 ? 'var(--green,#66bb6a)' : eff < 0.995 ? '#ef5350' : 'var(--muted)';
+    steps.push(`<div class="step"><span class="label">${f.name}</span><span class="val" style="color:${col}">${sign}${pct}% → ×${eff.toFixed(3)}</span></div>`);
+  });
+
+  const sampleRecent = m.sampleBase * 0.95; // simulate slightly below season avg
+  const finalPred = (formulaPct / 100) * formulaResult + (recentPct / 100) * sampleRecent;
+
+  const preview = document.getElementById('formula-preview');
+  preview.innerHTML = `
+    <div class="step"><span class="label">Base (season avg) — ${m.samplePlayer.name}</span><span class="val">${m.sampleBase.toFixed(2)}</span></div>
+    ${steps.join('')}
+    <div class="step" style="margin-top:6px"><span class="label">→ Formula result</span><span class="val">${formulaResult.toFixed(2)}</span></div>
+    <div class="step"><span class="label">Recent form sample</span><span class="val" style="color:#7c6ff7">${sampleRecent.toFixed(2)}</span></div>
+    <div class="result">
+      <span>Final prediction (${formulaPct}% formula + ${recentPct}% recent)</span>
+      <span style="color:var(--accent)">${finalPred.toFixed(2)} ${m.sampleLabel.split(' ')[0]}</span>
+    </div>
+    <div style="font-size:11px;color:var(--muted);margin-top:6px">${m.samplePlayer.name} · ${m.samplePlayer.team} vs ${m.samplePlayer.opp} · ${m.sampleLabel}</div>
+  `;
+}
+
+// ── Auth & Init ──────────────────────────────────────────────────────────────
+
+requireAuth();
+const email = API.getEmail();
+document.getElementById('nav-root').innerHTML = renderNav(email);
+setActiveNav('/parameters');
+loadConfig();
+renderModel(currentModel);
+</script>
+</body>
+</html>
